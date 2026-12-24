@@ -1,0 +1,429 @@
+package com.traininghub.app.ui.coach
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.traininghub.app.data.local.CoachMessageEntity
+import com.traininghub.app.data.remote.NetworkModule
+import com.traininghub.app.domain.model.RoutineDraft
+import com.traininghub.app.ui.components.Formatters
+import com.traininghub.app.ui.components.MarkdownText
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CoachScreen(
+    messages: List<CoachMessageEntity>,
+    isSending: Boolean,
+    errorMessage: String?,
+    hasGeminiKey: Boolean,
+    activeModel: String,
+    prefillPrompt: String?,
+    onPrefillConsumed: () -> Unit,
+    onSendMessage: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onReviewProposal: (RoutineDraft) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(prefillPrompt) {
+        if (!prefillPrompt.isNullOrBlank()) {
+            input = prefillPrompt
+            onPrefillConsumed()
+        }
+    }
+
+    LaunchedEffect(messages.size, isSending) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        TopAppBar(
+            title = {
+                Column {
+                    Text("Gemini Coach", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Model: $activeModel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            actions = {
+                if (messages.isNotEmpty()) {
+                    IconButton(onClick = onClearChat) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "New chat")
+                    }
+                }
+            }
+        )
+
+        if (!hasGeminiKey) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "Gemini API Key Needed",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Add your personal Gemini API key in Settings to ask for feedback and generate Hevy routines.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = onOpenSettings) {
+                        Text("Open Settings")
+                    }
+                }
+            }
+        }
+
+        // Quick-action prompt chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val quickPrompts = listOf(
+                "Review latest workout" to "Provide feedback on my latest Hevy workout and suggest any adjustments for next time.",
+                "Analyze last air-bike" to "Analyze my latest REP Strive Airbike ride and tell me how my sprint RPM, power, and HR look.",
+                "Build Saturday routine" to "Recommend and build a Saturday workout routine in my Saturday folder based on my recent Hevy workouts and air-bike fatigue. Include warm-ups and working weights in lb.",
+                "Build Wednesday routine" to "Recommend and build a Wednesday routine in my Wednesday folder consistent with my past Wednesday sessions, including warm-ups and suggested weights in lb."
+            )
+            quickPrompts.forEach { (label, prompt) ->
+                AssistChip(
+                    onClick = {
+                        if (!isSending && hasGeminiKey) onSendMessage(prompt)
+                        else input = prompt
+                    },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) }
+                )
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        // Chat message list
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (messages.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Ask your training coach anything",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Gemini automatically sees your synced Hevy workouts, bodyweight, routines, and Strava air-bike intervals. Ask for a routine and review every weight & rep range before saving to Hevy.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                }
+            }
+
+            items(messages, key = { it.id }) { msg ->
+                CoachMessageBubble(
+                    message = msg,
+                    onReviewProposal = onReviewProposal
+                )
+            }
+
+            if (isSending) {
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Gemini is analyzing your training data...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Input bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                placeholder = { Text("Ask for feedback or a new Hevy routine...") },
+                modifier = Modifier.weight(1f),
+                maxLines = 4,
+                shape = RoundedCornerShape(22.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = {
+                    val trimmed = input.trim()
+                    if (trimmed.isNotBlank() && !isSending) {
+                        input = ""
+                        onSendMessage(trimmed)
+                    }
+                },
+                enabled = input.isNotBlank() && !isSending && hasGeminiKey
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Send",
+                    tint = if (input.isNotBlank() && !isSending && hasGeminiKey) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoachMessageBubble(
+    message: CoachMessageEntity,
+    onReviewProposal: (RoutineDraft) -> Unit
+) {
+    val isUser = message.role == "user"
+    val proposal = remember(message.proposalJson) {
+        message.proposalJson?.let { raw ->
+            runCatching { NetworkModule.json.decodeFromString<RoutineDraft>(raw) }.getOrNull()
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+    ) {
+        Surface(
+            color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+            contentColor = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(
+                topStart = 16.dp,
+                topEnd = 16.dp,
+                bottomStart = if (isUser) 16.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 16.dp
+            ),
+            tonalElevation = if (isUser) 0.dp else 1.dp,
+            modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.96f)
+        ) {
+            if (isUser) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp)
+                )
+            } else {
+                MarkdownText(
+                    markdown = message.text,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        if (proposal != null) {
+            Spacer(Modifier.height(8.dp))
+            RoutineProposalCard(
+                draft = proposal,
+                onReview = { onReviewProposal(proposal) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoutineProposalCard(
+    draft: RoutineDraft,
+    onReview: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(0.96f)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.EditNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (draft.existingRoutineId.isNullOrBlank()) "PROPOSED NEW HEVY ROUTINE" else "PROPOSED HEVY ROUTINE UPDATE",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(draft.title, style = MaterialTheme.typography.titleMedium)
+            if (!draft.folderNameHint.isNullOrBlank()) {
+                Text(
+                    text = "Folder: ${draft.folderNameHint}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+
+            draft.exercises.forEach { ex ->
+                val setsSummary = ex.sets.joinToString(", ") { s ->
+                    val prefix = if (s.type == "warmup") "W:" else ""
+                    val w = if ((s.weightLb ?: 0.0) > 0.0) "${s.weightLb!!.toInt()}" else "BW"
+                    val rep = when {
+                        s.repRangeStart != null && s.repRangeEnd != null && s.repRangeStart != s.repRangeEnd ->
+                            "×${s.repRangeStart}-${s.repRangeEnd}"
+                        s.reps != null -> "×${s.reps}"
+                        s.durationSeconds != null -> "${s.durationSeconds}s"
+                        else -> ""
+                    }
+                    "$prefix$w$rep"
+                }
+                Row(
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (ex.exerciseTemplateId.isNotBlank()) {
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = "Matched in Hevy",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = "${ex.title}: ",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = setsSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 19.dp, bottom = 4.dp)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onReview,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Review, Edit & Save to Hevy")
+            }
+        }
+    }
+}

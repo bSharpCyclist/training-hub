@@ -1,0 +1,454 @@
+package com.traininghub.app.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.local.CoachMessageEntity
+import com.traininghub.app.data.local.ExerciseTemplateEntity
+import com.traininghub.app.data.local.RoutineEntity
+import com.traininghub.app.data.local.RoutineFolderEntity
+import com.traininghub.app.data.local.SecureCredentialStore
+import com.traininghub.app.data.local.TrainingDao
+import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.repository.GeminiCoachRepository
+import com.traininghub.app.data.repository.TrainingSyncRepository
+import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
+import com.traininghub.app.domain.model.DashboardData
+import com.traininghub.app.domain.model.RideDetailData
+import com.traininghub.app.domain.model.RoutineDraft
+import com.traininghub.app.domain.model.WorkoutLogRow
+import com.traininghub.app.ui.components.Formatters
+import com.traininghub.app.ui.settings.SettingsUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainViewModel(
+    private val dao: TrainingDao,
+    private val credentials: SecureCredentialStore,
+    private val syncRepo: TrainingSyncRepository,
+    private val coachRepo: GeminiCoachRepository,
+    private val stravaAuth: StravaAuthManager
+) : ViewModel() {
+
+    private val defaultThreadId = "main_coach_thread"
+
+    // Reactive Dashboard computed directly from Room cache
+    val dashboardData: StateFlow<DashboardData> = combine(
+        dao.observeAllSets(),
+        dao.observeBodyMeasurements(),
+        dao.observeStravaRides(),
+        dao.observeStravaRideStreams(),
+        dao.observeStravaLiftHr()
+    ) { sets, bw, rides, streams, liftHr ->
+        TrainingAnalyticsEngine.buildDashboard(sets, bw, rides, streams, liftHr)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardData())
+
+    val routineFolders: StateFlow<List<RoutineFolderEntity>> = dao.observeRoutineFolders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val routines: StateFlow<List<RoutineEntity>> = dao.observeRoutines()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val exerciseTemplates: StateFlow<List<ExerciseTemplateEntity>> = dao.observeExerciseTemplates()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val coachMessages: StateFlow<List<CoachMessageEntity>> = dao.observeCoachMessages(defaultThreadId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _syncBanner = MutableStateFlow<String?>(null)
+    val syncBanner: StateFlow<String?> = _syncBanner.asStateFlow()
+
+    private val _isCoachSending = MutableStateFlow(false)
+    val isCoachSending: StateFlow<Boolean> = _isCoachSending.asStateFlow()
+
+    private val _coachError = MutableStateFlow<String?>(null)
+    val coachError: StateFlow<String?> = _coachError.asStateFlow()
+
+    private val _coachPrefill = MutableStateFlow<String?>(null)
+    val coachPrefill: StateFlow<String?> = _coachPrefill.asStateFlow()
+
+    private val _activeRideDetail = MutableStateFlow<RideDetailData?>(null)
+    val activeRideDetail: StateFlow<RideDetailData?> = _activeRideDetail.asStateFlow()
+
+    private val _activeRoutineDraft = MutableStateFlow<RoutineDraft?>(null)
+    val activeRoutineDraft: StateFlow<RoutineDraft?> = _activeRoutineDraft.asStateFlow()
+
+    private val _isSavingRoutine = MutableStateFlow(false)
+    val isSavingRoutine: StateFlow<Boolean> = _isSavingRoutine.asStateFlow()
+
+    private val _routineSaveStatus = MutableStateFlow<String?>(null)
+    val routineSaveStatus: StateFlow<String?> = _routineSaveStatus.asStateFlow()
+
+    private val _settingsState = MutableStateFlow(loadSettingsSnapshot())
+    val settingsState: StateFlow<SettingsUiState> = _settingsState.asStateFlow()
+
+    init {
+        // Keep Settings cache counts and bike list fresh
+        viewModelScope.launch {
+            combine(
+                dao.observeWorkouts(),
+                dao.observeStravaRides(),
+                dao.observeStravaRideStreams(),
+                dao.observeExerciseTemplates(),
+                dao.observeStravaBikes()
+            ) { workouts, rides, streams, templates, bikes ->
+                Triple(workouts.size, rides.size, Triple(streams.size, templates.size, bikes))
+            }.collect { (wCount, rCount, rest) ->
+                val (sCount, tCount, bikes) = rest
+                _settingsState.update {
+                    it.copy(
+                        cachedWorkoutCount = wCount,
+                        cachedRideCount = rCount,
+                        cachedStreamCount = sCount,
+                        cachedTemplateCount = tCount,
+                        bikes = bikes,
+                        selectedBikeGearId = credentials.stravaBikeGearId,
+                        selectedBikeGearName = credentials.stravaBikeGearName,
+                        lastSyncEpochMs = credentials.lastSyncEpochMs,
+                        lastSyncSummary = credentials.lastSyncSummary
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadSettingsSnapshot(banner: String? = null): SettingsUiState = SettingsUiState(
+        hevyApiKey = credentials.hevyApiKey,
+        stravaClientId = credentials.stravaClientId,
+        stravaClientSecret = credentials.stravaClientSecret,
+        isStravaConnected = credentials.isStravaConnected,
+        stravaAthleteName = credentials.stravaAthleteName,
+        selectedBikeGearId = credentials.stravaBikeGearId,
+        selectedBikeGearName = credentials.stravaBikeGearName,
+        bikes = _settingsStateOrEmptyBikes(),
+        geminiApiKey = credentials.geminiApiKey,
+        geminiModel = credentials.geminiModel,
+        availableModels = TrainingConfig.FALLBACK_GEMINI_MODELS,
+        athleteNotes = credentials.athleteNotes,
+        lastSyncEpochMs = credentials.lastSyncEpochMs,
+        lastSyncSummary = credentials.lastSyncSummary,
+        statusBanner = banner
+    )
+
+    private fun _settingsStateOrEmptyBikes() = emptyList<com.traininghub.app.data.local.StravaBikeEntity>()
+
+    fun hasAnyApiConfigured(): Boolean =
+        credentials.hevyApiKey.isNotBlank() || credentials.isStravaConnected
+
+    fun syncNow(forceFull: Boolean = false) {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _syncBanner.value = null
+            try {
+                val res = syncRepo.syncAll(forceFull = forceFull)
+                val summary = res.toSummaryString()
+                _syncBanner.value = summary
+                _settingsState.update {
+                    it.copy(
+                        lastSyncEpochMs = credentials.lastSyncEpochMs,
+                        lastSyncSummary = summary,
+                        statusBanner = summary,
+                        isStravaConnected = credentials.isStravaConnected,
+                        stravaAthleteName = credentials.stravaAthleteName,
+                        selectedBikeGearId = credentials.stravaBikeGearId,
+                        selectedBikeGearName = credentials.stravaBikeGearName
+                    )
+                }
+            } catch (e: Exception) {
+                val msg = "Sync error: ${e.message ?: e.javaClass.simpleName}"
+                _syncBanner.value = msg
+                _settingsState.update { it.copy(statusBanner = msg) }
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    // --- Ride Sprint-by-Sprint Detail ---
+
+    fun openRideDetail(rideId: String) {
+        viewModelScope.launch {
+            val detail = withContext(Dispatchers.IO) {
+                val ride = dao.getStravaRide(rideId) ?: return@withContext null
+                val stream = dao.getStravaRideStream(rideId)
+                TrainingAnalyticsEngine.buildRideDetail(ride, stream)
+            }
+            _activeRideDetail.value = detail
+        }
+    }
+
+    fun prepareRideCoachPrompt(detail: RideDetailData) {
+        val r = detail.ride
+        val sprintLines = detail.sprints.joinToString("\n") { sp ->
+            val hr = if (sp.avgHr != null) ", HR ${sp.avgHr}/${sp.maxHr ?: "-"} bpm" else ""
+            "Sprint ${sp.index} (${Formatters.mmss(sp.startSec)}, ${sp.durationSec}s): ${sp.avgRpm} rpm avg (min ${sp.minRpm}), ${sp.avgWatts} W avg (peak ${sp.peakWatts} W)$hr"
+        }
+        _coachPrefill.value = buildString {
+            appendLine("Analyze my air-bike ride on ${Formatters.localIsoDayWithDow(r.startLocalIso)} (${r.movingMinutes} min, ${r.sprints ?: 0} sprints, avg ${r.sprintRpm ?: "-"} rpm, avg ${r.sprintWatts ?: "-"} W, HR ${r.avgHr ?: "-"}/${r.maxHr ?: "-"}):")
+            if (sprintLines.isNotBlank()) {
+                appendLine(sprintLines)
+            }
+            append("How did my pacing, drop-off, and effort look, and am I close to moving up a resistance level?")
+        }
+    }
+
+    fun prepareWorkoutCoachPrompt(workout: WorkoutLogRow) {
+        _coachPrefill.value =
+            "Provide feedback on my ${Formatters.dayWithDow(workout.startEpochMs)} \"${workout.title}\" workout " +
+                "(${workout.minutes} min, ${workout.workingSets} working sets, ${workout.volumeLb} lb volume). " +
+                "What went well and what weights/reps would you change next time?"
+    }
+
+    fun prepareAdjustRoutineCoachPrompt(routine: RoutineEntity, folderTitle: String) {
+        _coachPrefill.value =
+            "Review my Hevy routine \"${routine.title}\" (id: ${routine.id}, folder: $folderTitle) against my recent workouts and propose an updated version with next session's target weights in lb."
+    }
+
+    fun consumeCoachPrefill() {
+        _coachPrefill.value = null
+    }
+
+    // --- Coach ---
+
+    fun sendCoachMessage(prompt: String) {
+        if (_isCoachSending.value || prompt.isBlank()) return
+        viewModelScope.launch {
+            _isCoachSending.value = true
+            _coachError.value = null
+            val result = coachRepo.sendMessage(defaultThreadId, prompt)
+            result.onFailure { err ->
+                _coachError.value = err.message ?: "Failed to contact Gemini."
+            }
+            _isCoachSending.value = false
+        }
+    }
+
+    fun clearCoachChat() {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.clearCoachThread(defaultThreadId)
+        }
+    }
+
+    // --- Routines Review & Approve ---
+
+    fun setRoutineDraftForReview(draft: RoutineDraft) {
+        _routineSaveStatus.value = null
+        _activeRoutineDraft.value = draft
+    }
+
+    fun createHevyFolder(title: String, onCreated: (RoutineFolderEntity) -> Unit) {
+        viewModelScope.launch {
+            val res = syncRepo.createHevyFolder(title)
+            res.onSuccess { folder ->
+                _routineSaveStatus.value = "Created folder \"${folder.title}\" in Hevy"
+                onCreated(folder)
+            }.onFailure { err ->
+                _routineSaveStatus.value = "Error creating folder: ${err.message}"
+            }
+        }
+    }
+
+    fun createHevyCustomExercise(
+        title: String,
+        exerciseType: String,
+        equipmentCategory: String,
+        muscleGroup: String,
+        onCreated: (ExerciseTemplateEntity) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = syncRepo.createHevyCustomExercise(title, exerciseType, equipmentCategory, muscleGroup)
+            res.onSuccess { tpl ->
+                _routineSaveStatus.value = "Created custom exercise \"${tpl.title}\" (${tpl.type})"
+                onCreated(tpl)
+            }.onFailure { err ->
+                _routineSaveStatus.value = "Error creating exercise: ${err.message}"
+            }
+        }
+    }
+
+    fun saveRoutineDraftToHevy(draft: RoutineDraft, onSaved: () -> Unit) {
+        if (_isSavingRoutine.value) return
+        viewModelScope.launch {
+            _isSavingRoutine.value = true
+            _routineSaveStatus.value = null
+            val res = syncRepo.saveRoutineToHevy(draft)
+            res.onSuccess { msg ->
+                _routineSaveStatus.value = msg
+                _syncBanner.value = msg
+                onSaved()
+            }.onFailure { err ->
+                _routineSaveStatus.value = "Error: ${err.message ?: "Could not save routine"}"
+            }
+            _isSavingRoutine.value = false
+        }
+    }
+
+    // --- Settings & OAuth ---
+
+    fun saveHevyKey(key: String) {
+        credentials.hevyApiKey = key.trim()
+        _settingsState.update {
+            it.copy(hevyApiKey = credentials.hevyApiKey, statusBanner = "Hevy API key saved securely.")
+        }
+    }
+
+    fun testHevyKey(key: String) {
+        credentials.hevyApiKey = key.trim()
+        viewModelScope.launch {
+            _settingsState.update { it.copy(statusBanner = "Testing Hevy connection...") }
+            val res = syncRepo.testHevyConnection(key)
+            _settingsState.update {
+                it.copy(
+                    hevyApiKey = credentials.hevyApiKey,
+                    statusBanner = res.fold(
+                        onSuccess = { msg -> msg },
+                        onFailure = { err -> "Hevy test failed: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun saveStravaCredentials(clientId: String, clientSecret: String) {
+        credentials.stravaClientId = clientId.trim()
+        credentials.stravaClientSecret = clientSecret.trim()
+        _settingsState.update {
+            it.copy(
+                stravaClientId = credentials.stravaClientId,
+                stravaClientSecret = credentials.stravaClientSecret
+            )
+        }
+    }
+
+    fun buildStravaAuthorizeUri(clientId: String): Uri = stravaAuth.buildAuthorizeUrl(clientId)
+
+    fun handleStravaOAuthRedirect(uri: Uri) {
+        val code = uri.getQueryParameter("code")
+        val error = uri.getQueryParameter("error")
+        if (!error.isNullOrBlank()) {
+            _settingsState.update { it.copy(statusBanner = "Strava authorization cancelled: $error") }
+            return
+        }
+        if (code.isNullOrBlank()) return
+
+        viewModelScope.launch {
+            _settingsState.update { it.copy(statusBanner = "Exchanging Strava authorization code...") }
+            runCatching { stravaAuth.handleAuthCallback(code) }
+                .onSuccess {
+                    _settingsState.update {
+                        it.copy(
+                            isStravaConnected = credentials.isStravaConnected,
+                            stravaAthleteName = credentials.stravaAthleteName,
+                            statusBanner = "Strava connected! Syncing rides and lifting HR..."
+                        )
+                    }
+                    syncNow(forceFull = false)
+                }
+                .onFailure { err ->
+                    _settingsState.update {
+                        it.copy(statusBanner = "Strava auth failed: ${err.message}")
+                    }
+                }
+        }
+    }
+
+    fun disconnectStrava() {
+        credentials.clearStravaTokens()
+        _settingsState.update {
+            it.copy(
+                isStravaConnected = false,
+                stravaAthleteName = "",
+                statusBanner = "Strava disconnected."
+            )
+        }
+    }
+
+    fun selectStravaBike(gearId: String, gearName: String) {
+        credentials.stravaBikeGearId = gearId
+        credentials.stravaBikeGearName = gearName
+        _settingsState.update {
+            it.copy(
+                selectedBikeGearId = gearId,
+                selectedBikeGearName = gearName,
+                statusBanner = "Air-bike filter set to $gearName. Run Full Resync to refresh rides."
+            )
+        }
+    }
+
+    fun saveGeminiSettings(apiKey: String, model: String, athleteNotes: String) {
+        credentials.geminiApiKey = apiKey.trim()
+        credentials.geminiModel = model.trim().ifBlank { TrainingConfig.DEFAULT_GEMINI_MODEL }
+        credentials.athleteNotes = athleteNotes.trim()
+        _settingsState.update {
+            it.copy(
+                geminiApiKey = credentials.geminiApiKey,
+                geminiModel = credentials.geminiModel,
+                athleteNotes = credentials.athleteNotes,
+                statusBanner = "Gemini settings saved."
+            )
+        }
+    }
+
+    fun fetchGeminiModels(apiKey: String) {
+        if (apiKey.isNotBlank()) credentials.geminiApiKey = apiKey.trim()
+        viewModelScope.launch {
+            _settingsState.update { it.copy(statusBanner = "Fetching available Gemini models...") }
+            val res = coachRepo.fetchAvailableModels(apiKey)
+            res.onSuccess { models ->
+                _settingsState.update {
+                    it.copy(
+                        availableModels = models,
+                        statusBanner = "Loaded ${models.size} Gemini models. Tap Pick to choose."
+                    )
+                }
+            }.onFailure { err ->
+                _settingsState.update {
+                    it.copy(statusBanner = "Could not fetch Gemini models: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun clearLocalCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.clearAllTrainingCache()
+            credentials.lastSyncEpochMs = 0L
+            credentials.lastStravaSyncEpochSec = 0L
+            credentials.lastSyncSummary = ""
+            _settingsState.update {
+                it.copy(
+                    lastSyncEpochMs = 0L,
+                    lastSyncSummary = "",
+                    statusBanner = "Local cache cleared. Tap Sync Now to re-download."
+                )
+            }
+        }
+    }
+
+    class Factory(
+        private val dao: TrainingDao,
+        private val credentials: SecureCredentialStore,
+        private val syncRepo: TrainingSyncRepository,
+        private val coachRepo: GeminiCoachRepository,
+        private val stravaAuth: StravaAuthManager
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(dao, credentials, syncRepo, coachRepo, stravaAuth) as T
+        }
+    }
+}

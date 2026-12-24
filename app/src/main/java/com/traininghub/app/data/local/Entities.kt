@@ -1,0 +1,134 @@
+package com.traininghub.app.data.local
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "workouts")
+data class WorkoutEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val description: String?,
+    val startTimeIso: String,
+    val endTimeIso: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val updatedAtIso: String?
+)
+
+@Entity(
+    tableName = "workout_sets",
+    indices = [Index("workoutId"), Index("exerciseTitle")]
+)
+data class WorkoutSetEntity(
+    @PrimaryKey val id: String, // "${workoutId}_${exerciseIndex}_${setIndex}"
+    val workoutId: String,
+    val workoutTitle: String,
+    val startTimeIso: String,
+    val endTimeIso: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val exerciseIndex: Int,
+    val exerciseTitle: String,
+    val exerciseTemplateId: String?,
+    val exerciseType: String?, // weight_reps, bodyweight_weighted, bodyweight_assisted, reps_only, etc.
+    val exerciseNotes: String?,
+    val setIndex: Int,
+    val setType: String, // normal, warmup, failure, dropset
+    val weightKg: Double?,
+    val reps: Int?,
+    val rpe: Double?,
+    val durationSeconds: Int?,
+    val distanceMeters: Double?
+)
+
+@Entity(tableName = "exercise_templates")
+data class ExerciseTemplateEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val type: String,
+    val primaryMuscleGroup: String?,
+    val equipment: String?,
+    val isCustom: Boolean
+)
+
+@Entity(tableName = "body_measurements")
+data class BodyMeasurementEntity(
+    @PrimaryKey val date: String, // YYYY-MM-DD
+    val weightKg: Double,
+    val weightLb: Double
+)
+
+@Entity(tableName = "routine_folders")
+data class RoutineFolderEntity(
+    @PrimaryKey val id: Int,
+    val indexOrder: Int,
+    val title: String
+)
+
+@Entity(tableName = "routines")
+data class RoutineEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val folderId: Int?,
+    val notes: String?,
+    val updatedAtIso: String?,
+    val exercisesJson: String // JSON array of cached HevyRoutineExerciseDto
+)
+
+@Entity(tableName = "strava_rides")
+data class StravaRideEntity(
+    @PrimaryKey val rideId: String,
+    val name: String,
+    val gearId: String?,
+    val startLocalIso: String,
+    val startEpochMs: Long,
+    val movingTimeSec: Int,
+    val distanceMeters: Double,
+    val avgCadenceRpm: Double?,
+    val avgWatts: Double?,
+    val weightedAvgWatts: Double?,
+    val avgHr: Double?,
+    val maxHr: Double?,
+    val sufferScore: Double?,
+    val hasStreams: Boolean
+)
+
+@Entity(tableName = "strava_ride_streams")
+data class StravaRideStreamEntity(
+    @PrimaryKey val rideId: String,
+    val startLocalIso: String,
+    val timeJson: String,      // JSON IntArray
+    val wattsJson: String,     // JSON IntArray
+    val cadenceJson: String,   // JSON IntArray (nullable values encoded as -1)
+    val heartRateJson: String  // JSON IntArray (nullable values encoded as -1)
+)
+
+@Entity(tableName = "strava_lift_hr")
+data class StravaLiftHrEntity(
+    @PrimaryKey val activityId: String,
+    val name: String,
+    val startLocalIso: String,
+    val startEpochMs: Long,
+    val avgHr: Double?,
+    val maxHr: Double?,
+    val sufferScore: Double?,
+    val isHevyTagged: Boolean
+)
+
+@Entity(tableName = "strava_bikes")
+data class StravaBikeEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val isPrimary: Boolean
+)
+
+@Entity(tableName = "coach_messages")
+data class CoachMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val threadId: String,
+    val role: String, // "user" or "model"
+    val text: String,
+    val proposalJson: String? = null, // Optional RoutineDraft JSON
+    val createdAtMs: Long = System.currentTimeMillis()
+)

@@ -1,0 +1,186 @@
+package com.traininghub.app.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.traininghub.app.TrainingConfig
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Local credential & settings store backed by Android Keystore AES-256-GCM.
+ * API keys and OAuth tokens never leave the device except when calling their respective APIs.
+ */
+class SecureCredentialStore(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val secretKey: SecretKey by lazy { getOrCreateKey() }
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            ANDROID_KEYSTORE
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun encrypt(plaintext: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + ciphertext.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(ciphertext, 0, combined, 1 + iv.size, ciphertext.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(encoded: String?): String {
+        if (encoded.isNullOrBlank()) return ""
+        return try {
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            val ivLen = combined[0].toInt() and 0xFF
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val ciphertext = combined.copyOfRange(1 + ivLen, combined.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun putSecret(key: String, value: String) {
+        if (value.isBlank()) {
+            prefs.edit().remove(key).apply()
+        } else {
+            prefs.edit().putString(key, encrypt(value.trim())).apply()
+        }
+    }
+
+    private fun getSecret(key: String): String = decrypt(prefs.getString(key, null))
+
+    // --- Hevy ---
+    var hevyApiKey: String
+        get() = getSecret(KEY_HEVY_API)
+        set(value) = putSecret(KEY_HEVY_API, value)
+
+    // --- Strava ---
+    var stravaClientId: String
+        get() = getSecret(KEY_STRAVA_CLIENT_ID)
+        set(value) = putSecret(KEY_STRAVA_CLIENT_ID, value)
+
+    var stravaClientSecret: String
+        get() = getSecret(KEY_STRAVA_CLIENT_SECRET)
+        set(value) = putSecret(KEY_STRAVA_CLIENT_SECRET, value)
+
+    var stravaAccessToken: String
+        get() = getSecret(KEY_STRAVA_ACCESS_TOKEN)
+        set(value) = putSecret(KEY_STRAVA_ACCESS_TOKEN, value)
+
+    var stravaRefreshToken: String
+        get() = getSecret(KEY_STRAVA_REFRESH_TOKEN)
+        set(value) = putSecret(KEY_STRAVA_REFRESH_TOKEN, value)
+
+    var stravaTokenExpiresAtEpochSec: Long
+        get() = prefs.getLong(KEY_STRAVA_EXPIRES_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_STRAVA_EXPIRES_AT, value).apply()
+
+    var stravaAthleteName: String
+        get() = prefs.getString(KEY_STRAVA_ATHLETE_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_STRAVA_ATHLETE_NAME, value).apply()
+
+    var stravaBikeGearId: String
+        get() = prefs.getString(KEY_STRAVA_BIKE_GEAR_ID, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_STRAVA_BIKE_GEAR_ID, value).apply()
+
+    var stravaBikeGearName: String
+        get() = prefs.getString(KEY_STRAVA_BIKE_GEAR_NAME, TrainingConfig.DEFAULT_AIRBIKE_GEAR_NAME)
+            ?: TrainingConfig.DEFAULT_AIRBIKE_GEAR_NAME
+        set(value) = prefs.edit().putString(KEY_STRAVA_BIKE_GEAR_NAME, value).apply()
+
+    val isStravaConnected: Boolean
+        get() = stravaRefreshToken.isNotBlank() && stravaClientId.isNotBlank() && stravaClientSecret.isNotBlank()
+
+    fun clearStravaTokens() {
+        prefs.edit()
+            .remove(KEY_STRAVA_ACCESS_TOKEN)
+            .remove(KEY_STRAVA_REFRESH_TOKEN)
+            .remove(KEY_STRAVA_EXPIRES_AT)
+            .remove(KEY_STRAVA_ATHLETE_NAME)
+            .apply()
+    }
+
+    // --- Gemini ---
+    var geminiApiKey: String
+        get() = getSecret(KEY_GEMINI_API)
+        set(value) = putSecret(KEY_GEMINI_API, value)
+
+    var geminiModel: String
+        get() = prefs.getString(KEY_GEMINI_MODEL, TrainingConfig.DEFAULT_GEMINI_MODEL)
+            ?.ifBlank { TrainingConfig.DEFAULT_GEMINI_MODEL }
+            ?: TrainingConfig.DEFAULT_GEMINI_MODEL
+        set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value.trim()).apply()
+
+    var athleteNotes: String
+        get() = prefs.getString(KEY_ATHLETE_NOTES, TrainingConfig.DEFAULT_ATHLETE_NOTES)
+            ?: TrainingConfig.DEFAULT_ATHLETE_NOTES
+        set(value) = prefs.edit().putString(KEY_ATHLETE_NOTES, value).apply()
+
+    // --- Sync Metadata ---
+    var lastSyncEpochMs: Long
+        get() = prefs.getLong(KEY_LAST_SYNC_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_SYNC_MS, value).apply()
+
+    var lastStravaSyncEpochSec: Long
+        get() = prefs.getLong(KEY_LAST_STRAVA_SYNC_SEC, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_STRAVA_SYNC_SEC, value).apply()
+
+    var lastSyncSummary: String
+        get() = prefs.getString(KEY_LAST_SYNC_SUMMARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SYNC_SUMMARY, value).apply()
+
+    companion object {
+        private const val PREFS_NAME = "training_hub_secure_prefs"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "training_hub_master_aes_key"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+        private const val KEY_HEVY_API = "sec_hevy_api"
+        private const val KEY_STRAVA_CLIENT_ID = "sec_strava_client_id"
+        private const val KEY_STRAVA_CLIENT_SECRET = "sec_strava_client_secret"
+        private const val KEY_STRAVA_ACCESS_TOKEN = "sec_strava_access_token"
+        private const val KEY_STRAVA_REFRESH_TOKEN = "sec_strava_refresh_token"
+        private const val KEY_STRAVA_EXPIRES_AT = "strava_expires_at"
+        private const val KEY_STRAVA_ATHLETE_NAME = "strava_athlete_name"
+        private const val KEY_STRAVA_BIKE_GEAR_ID = "strava_bike_gear_id"
+        private const val KEY_STRAVA_BIKE_GEAR_NAME = "strava_bike_gear_name"
+        private const val KEY_GEMINI_API = "sec_gemini_api"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_ATHLETE_NOTES = "athlete_notes"
+        private const val KEY_LAST_SYNC_MS = "last_sync_ms"
+        private const val KEY_LAST_STRAVA_SYNC_SEC = "last_strava_sync_sec"
+        private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
+    }
+}

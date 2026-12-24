@@ -1,0 +1,46 @@
+package com.traininghub.app
+
+import android.app.Application
+import com.traininghub.app.data.local.SecureCredentialStore
+import com.traininghub.app.data.local.TrainingHubDatabase
+import com.traininghub.app.data.remote.NetworkModule
+import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.repository.GeminiCoachRepository
+import com.traininghub.app.data.repository.TrainingSyncRepository
+
+class TrainingHubApp : Application() {
+    lateinit var database: TrainingHubDatabase
+        private set
+    lateinit var credentials: SecureCredentialStore
+        private set
+    lateinit var stravaAuth: StravaAuthManager
+        private set
+    lateinit var syncRepository: TrainingSyncRepository
+        private set
+    lateinit var coachRepository: GeminiCoachRepository
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        database = TrainingHubDatabase.build(this)
+        credentials = SecureCredentialStore(this)
+
+        val hevyApi = NetworkModule.createHevyApi()
+        val stravaApi = NetworkModule.createStravaApi()
+        val geminiApi = NetworkModule.createGeminiApi()
+
+        stravaAuth = StravaAuthManager(stravaApi, credentials)
+        syncRepository = TrainingSyncRepository(
+            dao = database.trainingDao(),
+            credentials = credentials,
+            hevyApi = hevyApi,
+            stravaApi = stravaApi,
+            stravaAuth = stravaAuth
+        )
+        coachRepository = GeminiCoachRepository(
+            dao = database.trainingDao(),
+            credentials = credentials,
+            geminiApi = geminiApi
+        )
+    }
+}

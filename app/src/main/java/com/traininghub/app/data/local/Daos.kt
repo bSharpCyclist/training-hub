@@ -1,0 +1,195 @@
+package com.traininghub.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TrainingDao {
+    // --- Workouts & Sets ---
+    @Query("SELECT * FROM workouts ORDER BY startEpochMs DESC")
+    fun observeWorkouts(): Flow<List<WorkoutEntity>>
+
+    @Query("SELECT * FROM workouts ORDER BY startEpochMs DESC")
+    suspend fun getAllWorkouts(): List<WorkoutEntity>
+
+    @Query("SELECT id FROM workouts")
+    suspend fun getAllWorkoutIds(): List<String>
+
+    @Query("SELECT * FROM workout_sets ORDER BY startEpochMs DESC, exerciseIndex ASC, setIndex ASC")
+    fun observeAllSets(): Flow<List<WorkoutSetEntity>>
+
+    @Query("SELECT * FROM workout_sets ORDER BY startEpochMs DESC, exerciseIndex ASC, setIndex ASC")
+    suspend fun getAllSets(): List<WorkoutSetEntity>
+
+    @Query("SELECT * FROM workout_sets WHERE workoutId = :workoutId ORDER BY exerciseIndex ASC, setIndex ASC")
+    suspend fun getSetsForWorkout(workoutId: String): List<WorkoutSetEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWorkouts(workouts: List<WorkoutEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWorkoutSets(sets: List<WorkoutSetEntity>)
+
+    @Query("DELETE FROM workout_sets WHERE workoutId IN (:workoutIds)")
+    suspend fun deleteSetsForWorkouts(workoutIds: List<String>)
+
+    @Transaction
+    suspend fun replaceWorkoutsAndSets(workouts: List<WorkoutEntity>, sets: List<WorkoutSetEntity>) {
+        if (workouts.isNotEmpty()) {
+            upsertWorkouts(workouts)
+            deleteSetsForWorkouts(workouts.map { it.id })
+        }
+        if (sets.isNotEmpty()) {
+            upsertWorkoutSets(sets)
+        }
+    }
+
+    @Query("DELETE FROM workouts")
+    suspend fun clearWorkouts()
+
+    @Query("DELETE FROM workout_sets")
+    suspend fun clearWorkoutSets()
+
+    // --- Exercise Templates ---
+    @Query("SELECT * FROM exercise_templates ORDER BY title ASC")
+    fun observeExerciseTemplates(): Flow<List<ExerciseTemplateEntity>>
+
+    @Query("SELECT * FROM exercise_templates ORDER BY title ASC")
+    suspend fun getAllExerciseTemplates(): List<ExerciseTemplateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExerciseTemplates(templates: List<ExerciseTemplateEntity>)
+
+    @Query("DELETE FROM exercise_templates")
+    suspend fun clearExerciseTemplates()
+
+    // --- Body Measurements ---
+    @Query("SELECT * FROM body_measurements ORDER BY date ASC")
+    fun observeBodyMeasurements(): Flow<List<BodyMeasurementEntity>>
+
+    @Query("SELECT * FROM body_measurements ORDER BY date ASC")
+    suspend fun getAllBodyMeasurements(): List<BodyMeasurementEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBodyMeasurements(items: List<BodyMeasurementEntity>)
+
+    @Query("DELETE FROM body_measurements")
+    suspend fun clearBodyMeasurements()
+
+    // --- Routines & Folders ---
+    @Query("SELECT * FROM routine_folders ORDER BY indexOrder ASC, title ASC")
+    fun observeRoutineFolders(): Flow<List<RoutineFolderEntity>>
+
+    @Query("SELECT * FROM routine_folders ORDER BY indexOrder ASC, title ASC")
+    suspend fun getAllRoutineFolders(): List<RoutineFolderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoutineFolders(folders: List<RoutineFolderEntity>)
+
+    @Query("DELETE FROM routine_folders")
+    suspend fun clearRoutineFolders()
+
+    @Query("SELECT * FROM routines ORDER BY title ASC")
+    fun observeRoutines(): Flow<List<RoutineEntity>>
+
+    @Query("SELECT * FROM routines ORDER BY title ASC")
+    suspend fun getAllRoutines(): List<RoutineEntity>
+
+    @Query("SELECT * FROM routines WHERE id = :id")
+    suspend fun getRoutineById(id: String): RoutineEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoutines(routines: List<RoutineEntity>)
+
+    @Query("DELETE FROM routines")
+    suspend fun clearRoutines()
+
+    // --- Strava Rides, Streams, Lifting HR & Bikes ---
+    @Query("SELECT * FROM strava_rides ORDER BY startEpochMs DESC")
+    fun observeStravaRides(): Flow<List<StravaRideEntity>>
+
+    @Query("SELECT * FROM strava_rides ORDER BY startEpochMs DESC")
+    suspend fun getAllStravaRides(): List<StravaRideEntity>
+
+    @Query("SELECT * FROM strava_rides WHERE rideId = :rideId")
+    suspend fun getStravaRide(rideId: String): StravaRideEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStravaRides(rides: List<StravaRideEntity>)
+
+    @Query("SELECT * FROM strava_ride_streams")
+    fun observeStravaRideStreams(): Flow<List<StravaRideStreamEntity>>
+
+    @Query("SELECT * FROM strava_ride_streams")
+    suspend fun getAllStravaRideStreams(): List<StravaRideStreamEntity>
+
+    @Query("SELECT * FROM strava_ride_streams WHERE rideId = :rideId")
+    suspend fun getStravaRideStream(rideId: String): StravaRideStreamEntity?
+
+    @Query("SELECT rideId FROM strava_ride_streams")
+    suspend fun getStreamRideIds(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStravaRideStream(stream: StravaRideStreamEntity)
+
+    @Query("SELECT * FROM strava_lift_hr ORDER BY startEpochMs DESC")
+    fun observeStravaLiftHr(): Flow<List<StravaLiftHrEntity>>
+
+    @Query("SELECT * FROM strava_lift_hr ORDER BY startEpochMs DESC")
+    suspend fun getAllStravaLiftHr(): List<StravaLiftHrEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStravaLiftHr(items: List<StravaLiftHrEntity>)
+
+    @Query("SELECT * FROM strava_bikes ORDER BY isPrimary DESC, name ASC")
+    fun observeStravaBikes(): Flow<List<StravaBikeEntity>>
+
+    @Query("SELECT * FROM strava_bikes ORDER BY isPrimary DESC, name ASC")
+    suspend fun getAllStravaBikes(): List<StravaBikeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStravaBikes(bikes: List<StravaBikeEntity>)
+
+    @Query("DELETE FROM strava_rides")
+    suspend fun clearStravaRides()
+
+    @Query("DELETE FROM strava_ride_streams")
+    suspend fun clearStravaRideStreams()
+
+    @Query("DELETE FROM strava_lift_hr")
+    suspend fun clearStravaLiftHr()
+
+    @Query("DELETE FROM strava_bikes")
+    suspend fun clearStravaBikes()
+
+    // --- Coach Chat ---
+    @Query("SELECT * FROM coach_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC, id ASC")
+    fun observeCoachMessages(threadId: String): Flow<List<CoachMessageEntity>>
+
+    @Query("SELECT * FROM coach_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getCoachMessages(threadId: String): List<CoachMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCoachMessage(message: CoachMessageEntity): Long
+
+    @Query("DELETE FROM coach_messages WHERE threadId = :threadId")
+    suspend fun clearCoachThread(threadId: String)
+
+    @Transaction
+    suspend fun clearAllTrainingCache() {
+        clearWorkoutSets()
+        clearWorkouts()
+        clearExerciseTemplates()
+        clearBodyMeasurements()
+        clearRoutines()
+        clearRoutineFolders()
+        clearStravaRideStreams()
+        clearStravaRides()
+        clearStravaLiftHr()
+        clearStravaBikes()
+    }
+}
