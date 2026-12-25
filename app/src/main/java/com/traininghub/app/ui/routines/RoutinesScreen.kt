@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -42,8 +43,8 @@ import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.hevy.HevyRoutineExerciseDto
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.toExerciseDrafts
+import com.traininghub.app.ui.components.TrainingHubTopBar
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoutinesScreen(
     folders: List<RoutineFolderEntity>,
@@ -62,18 +63,11 @@ fun RoutinesScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Hevy Routines", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = "${routines.size} routines · tap to edit or ask Gemini to adjust",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+            TrainingHubTopBar(
+                title = "Hevy Routines",
+                subtitle = "${routines.size} routines · tap to edit or ask Gemini to adjust"
             )
         },
         floatingActionButton = {

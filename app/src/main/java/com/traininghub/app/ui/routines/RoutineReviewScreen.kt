@@ -62,16 +62,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.RoutineExerciseDraft
 import com.traininghub.app.domain.model.RoutineSetDraft
+import com.traininghub.app.ui.components.TrainingHubTopBar
 
 /**
  * Interactive Review & Approve screen for creating or updating Hevy routines.
  * Displays every set's weight in lb, warmup/working type, and fixed reps or rep ranges
  * before pushing anything to Hevy.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoutineReviewScreen(
     initialDraft: RoutineDraft,
@@ -94,21 +96,11 @@ fun RoutineReviewScreen(
     val hasUnresolvedExercises = draft.exercises.any { it.exerciseTemplateId.isBlank() }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = if (draft.existingRoutineId.isNullOrBlank()) "Review New Routine" else "Review Routine Update",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Edit weights (lb), sets & reps before saving to Hevy",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
+            TrainingHubTopBar(
+                title = if (draft.existingRoutineId.isNullOrBlank()) "Review New Routine" else "Review Routine Update",
+                subtitle = "Edit weights (lb), sets & reps before saving to Hevy",
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -118,7 +110,11 @@ fun RoutineReviewScreen(
         },
         bottomBar = {
             Surface(tonalElevation = 3.dp, shadowElevation = 4.dp) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
                     if (!statusMessage.isNullOrBlank()) {
                         Text(
                             text = statusMessage,

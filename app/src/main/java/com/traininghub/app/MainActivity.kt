@@ -8,8 +8,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -19,6 +24,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -39,6 +46,7 @@ import com.traininghub.app.ui.ridedetail.RideDetailScreen
 import com.traininghub.app.ui.routines.RoutineReviewScreen
 import com.traininghub.app.ui.routines.RoutinesScreen
 import com.traininghub.app.ui.settings.SettingsScreen
+import com.traininghub.app.ui.theme.LocalAppChromeColors
 import com.traininghub.app.ui.theme.TrainingHubTheme
 
 private enum class MainTab(val route: String, val label: String, val icon: ImageVector) {
@@ -107,11 +115,14 @@ private fun TrainingHubRoot(
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    val chrome = LocalAppChromeColors.current
 
     val dashboardData by viewModel.dashboardData.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncBanner by viewModel.syncBanner.collectAsState()
     val settingsState by viewModel.settingsState.collectAsState()
+    val coachThreads by viewModel.coachThreads.collectAsState()
+    val activeThreadId by viewModel.activeThreadId.collectAsState()
     val coachMessages by viewModel.coachMessages.collectAsState()
     val isCoachSending by viewModel.isCoachSending.collectAsState()
     val coachError by viewModel.coachError.collectAsState()
@@ -137,16 +148,36 @@ private fun TrainingHubRoot(
     }
 
     Scaffold(
+        // Zero outer insets so each screen's TrainingHubTopBar paints seamlessly behind the status bar
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
-                    MainTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route,
-                            onClick = { navigateToTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
-                        )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(chrome.navBorder)
+                    )
+                    NavigationBar(
+                        containerColor = chrome.navBackground,
+                        tonalElevation = 0.dp
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = { navigateToTab(tab) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = chrome.navIndicator,
+                                    selectedIconColor = chrome.navSelected,
+                                    selectedTextColor = chrome.navSelected,
+                                    unselectedIconColor = chrome.navUnselected,
+                                    unselectedTextColor = chrome.navUnselected
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -155,7 +186,7 @@ private fun TrainingHubRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             NavHost(
                 navController = navController,
@@ -195,6 +226,8 @@ private fun TrainingHubRoot(
 
                 composable(MainTab.Coach.route) {
                     CoachScreen(
+                        threads = coachThreads,
+                        activeThreadId = activeThreadId,
                         messages = coachMessages,
                         isSending = isCoachSending,
                         errorMessage = coachError,
@@ -203,7 +236,10 @@ private fun TrainingHubRoot(
                         prefillPrompt = coachPrefill,
                         onPrefillConsumed = { viewModel.consumeCoachPrefill() },
                         onSendMessage = { viewModel.sendCoachMessage(it) },
-                        onClearChat = { viewModel.clearCoachChat() },
+                        onNewThread = { viewModel.startNewCoachThread() },
+                        onSelectThread = { viewModel.selectCoachThread(it) },
+                        onRenameThread = { id, title -> viewModel.renameCoachThread(id, title) },
+                        onDeleteThread = { viewModel.deleteCoachThread(it) },
                         onReviewProposal = { draft ->
                             viewModel.setRoutineDraftForReview(draft)
                             navController.navigate(ROUTE_ROUTINE_REVIEW)

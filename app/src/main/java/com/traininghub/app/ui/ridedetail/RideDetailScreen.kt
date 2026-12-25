@@ -44,10 +44,10 @@ import com.traininghub.app.domain.model.SprintDetail
 import com.traininghub.app.ui.components.ChartLegend
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.components.RideStreamProfileChart
+import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.dashboard.SectionCard
 import com.traininghub.app.ui.theme.ChartPalette
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RideDetailScreen(
     detail: RideDetailData?,
@@ -58,22 +58,9 @@ fun RideDetailScreen(
     var showHeartRate by remember { mutableStateOf(true) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text(
-                        text = detail?.ride?.name ?: "Ride Breakdown",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    if (detail != null) {
-                        Text(
-                            text = "${Formatters.localIsoDayWithDow(detail.ride.startLocalIso)} · ${detail.ride.movingMinutes} min",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            },
+        TrainingHubTopBar(
+            title = detail?.ride?.name ?: "Ride Breakdown",
+            subtitle = detail?.let { "${Formatters.localIsoDayWithDow(it.ride.startLocalIso)} · ${it.ride.movingMinutes} min" },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")

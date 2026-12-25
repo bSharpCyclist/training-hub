@@ -1,8 +1,8 @@
 package com.traininghub.app.ui.coach
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,10 +22,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,10 +41,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,16 +56,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.traininghub.app.data.local.CoachMessageEntity
+import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.components.MarkdownText
+import com.traininghub.app.ui.components.TrainingHubTopBar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CoachScreen(
+    threads: List<CoachThreadEntity>,
+    activeThreadId: String,
     messages: List<CoachMessageEntity>,
     isSending: Boolean,
     errorMessage: String?,
@@ -66,12 +79,21 @@ fun CoachScreen(
     prefillPrompt: String?,
     onPrefillConsumed: () -> Unit,
     onSendMessage: (String) -> Unit,
-    onClearChat: () -> Unit,
+    onNewThread: () -> Unit,
+    onSelectThread: (String) -> Unit,
+    onRenameThread: (String, String) -> Unit,
+    onDeleteThread: (String) -> Unit,
     onReviewProposal: (RoutineDraft) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
+    var showThreadsSheet by remember { mutableStateOf(false) }
+    var renamingThread by remember { mutableStateOf<CoachThreadEntity?>(null) }
     val listState = rememberLazyListState()
+
+    val activeThreadTitle = remember(threads, activeThreadId) {
+        threads.find { it.id == activeThreadId }?.title ?: "New Chat"
+    }
 
     LaunchedEffect(prefillPrompt) {
         if (!prefillPrompt.isNullOrBlank()) {
@@ -80,7 +102,7 @@ fun CoachScreen(
         }
     }
 
-    LaunchedEffect(messages.size, isSending) {
+    LaunchedEffect(messages.size, isSending, activeThreadId) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -91,22 +113,15 @@ fun CoachScreen(
             .fillMaxSize()
             .imePadding()
     ) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text("Gemini Coach", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Model: $activeModel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
+        TrainingHubTopBar(
+            title = "Gemini Coach",
+            subtitle = "$activeThreadTitle · $activeModel",
             actions = {
-                if (messages.isNotEmpty()) {
-                    IconButton(onClick = onClearChat) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = "New chat")
-                    }
+                IconButton(onClick = { showThreadsSheet = true }) {
+                    Icon(Icons.Default.Forum, contentDescription = "Conversations")
+                }
+                IconButton(onClick = onNewThread) {
+                    Icon(Icons.Default.AddComment, contentDescription = "New conversation")
                 }
             }
         )
@@ -211,7 +226,7 @@ fun CoachScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Gemini automatically sees your synced Hevy workouts, bodyweight, routines, and Strava air-bike intervals. Ask for a routine and review every weight & rep range before saving to Hevy.",
+                            text = "Gemini automatically sees your synced Hevy workouts, bodyweight, routines, and Strava air-bike intervals. Tap the chat icon above to switch between saved conversations.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp)
@@ -284,6 +299,160 @@ fun CoachScreen(
                 )
             }
         }
+    }
+
+    // Saved Conversations Bottom Sheet
+    if (showThreadsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showThreadsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Coach Conversations",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onNewThread()
+                            showThreadsSheet = false
+                        }
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New Chat")
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                if (threads.isEmpty()) {
+                    Text(
+                        text = "No saved conversations yet. Send a message to start your first thread.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(threads, key = { it.id }) { thread ->
+                            val isActive = thread.id == activeThreadId
+                            Surface(
+                                color = if (isActive) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectThread(thread.id)
+                                        showThreadsSheet = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = thread.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isActive) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = Formatters.syncTimestamp(thread.updatedAtMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { renamingThread = thread },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "Rename",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteThread(thread.id) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete conversation",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Rename Thread Dialog
+    renamingThread?.let { target ->
+        var newTitle by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingThread = null },
+            title = { Text("Rename Conversation") },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text("Conversation title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newTitle.trim()
+                        if (trimmed.isNotBlank()) {
+                            onRenameThread(target.id, trimmed)
+                        }
+                        renamingThread = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingThread = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -398,7 +567,7 @@ private fun RoutineProposalCard(
                         Icon(
                             Icons.Default.CheckCircle,
                             contentDescription = "Matched in Hevy",
-                            tint = MaterialTheme.colorScheme.tertiary,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(5.dp))

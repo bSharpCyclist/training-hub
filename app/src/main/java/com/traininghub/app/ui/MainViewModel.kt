@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.local.CoachMessageEntity
+import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
@@ -22,16 +23,20 @@ import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.settings.SettingsUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
     private val dao: TrainingDao,
     private val credentials: SecureCredentialStore,
@@ -40,7 +45,11 @@ class MainViewModel(
     private val stravaAuth: StravaAuthManager
 ) : ViewModel() {
 
-    private val defaultThreadId = "main_coach_thread"
+    private val _activeThreadId = MutableStateFlow("main_coach_thread")
+    val activeThreadId: StateFlow<String> = _activeThreadId.asStateFlow()
+
+    val coachThreads: StateFlow<List<CoachThreadEntity>> = dao.observeCoachThreads()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // Reactive Dashboard computed directly from Room cache
     val dashboardData: StateFlow<DashboardData> = combine(
@@ -62,7 +71,8 @@ class MainViewModel(
     val exerciseTemplates: StateFlow<List<ExerciseTemplateEntity>> = dao.observeExerciseTemplates()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val coachMessages: StateFlow<List<CoachMessageEntity>> = dao.observeCoachMessages(defaultThreadId)
+    val coachMessages: StateFlow<List<CoachMessageEntity>> = _activeThreadId
+        .flatMapLatest { tid -> dao.observeCoachMessages(tid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _isSyncing = MutableStateFlow(false)
@@ -96,6 +106,14 @@ class MainViewModel(
     val settingsState: StateFlow<SettingsUiState> = _settingsState.asStateFlow()
 
     init {
+        // Open the most recently updated saved Coach thread if any exist
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = dao.getAllCoachThreads().firstOrNull()
+            if (latest != null) {
+                _activeThreadId.value = latest.id
+            }
+        }
+
         // Keep Settings cache counts and bike list fresh
         viewModelScope.launch {
             combine(
@@ -192,6 +210,7 @@ class MainViewModel(
     }
 
     fun prepareRideCoachPrompt(detail: RideDetailData) {
+        startNewCoachThread()
         val r = detail.ride
         val sprintLines = detail.sprints.joinToString("\n") { sp ->
             val hr = if (sp.avgHr != null) ", HR ${sp.avgHr}/${sp.maxHr ?: "-"} bpm" else ""
@@ -207,6 +226,7 @@ class MainViewModel(
     }
 
     fun prepareWorkoutCoachPrompt(workout: WorkoutLogRow) {
+        startNewCoachThread()
         _coachPrefill.value =
             "Provide feedback on my ${Formatters.dayWithDow(workout.startEpochMs)} \"${workout.title}\" workout " +
                 "(${workout.minutes} min, ${workout.workingSets} working sets, ${workout.volumeLb} lb volume). " +
@@ -214,6 +234,7 @@ class MainViewModel(
     }
 
     fun prepareAdjustRoutineCoachPrompt(routine: RoutineEntity, folderTitle: String) {
+        startNewCoachThread()
         _coachPrefill.value =
             "Review my Hevy routine \"${routine.title}\" (id: ${routine.id}, folder: $folderTitle) against my recent workouts and propose an updated version with next session's target weights in lb."
     }
@@ -222,24 +243,47 @@ class MainViewModel(
         _coachPrefill.value = null
     }
 
-    // --- Coach ---
+    // --- Coach (Multi-Thread) ---
+
+    fun startNewCoachThread() {
+        _coachError.value = null
+        _activeThreadId.value = "thread_${UUID.randomUUID()}"
+    }
+
+    fun selectCoachThread(threadId: String) {
+        _coachError.value = null
+        _activeThreadId.value = threadId
+    }
+
+    fun renameCoachThread(threadId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.renameCoachThread(threadId, clean)
+        }
+    }
+
+    fun deleteCoachThread(threadId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteCoachThreadAndMessages(threadId)
+            if (_activeThreadId.value == threadId) {
+                val next = dao.getAllCoachThreads().firstOrNull()
+                _activeThreadId.value = next?.id ?: "thread_${UUID.randomUUID()}"
+            }
+        }
+    }
 
     fun sendCoachMessage(prompt: String) {
         if (_isCoachSending.value || prompt.isBlank()) return
+        val threadId = _activeThreadId.value
         viewModelScope.launch {
             _isCoachSending.value = true
             _coachError.value = null
-            val result = coachRepo.sendMessage(defaultThreadId, prompt)
+            val result = coachRepo.sendMessage(threadId, prompt)
             result.onFailure { err ->
                 _coachError.value = err.message ?: "Failed to contact Gemini."
             }
             _isCoachSending.value = false
-        }
-    }
-
-    fun clearCoachChat() {
-        viewModelScope.launch(Dispatchers.IO) {
-            dao.clearCoachThread(defaultThreadId)
         }
     }
 

@@ -69,9 +69,9 @@ import com.traininghub.app.ui.components.InteractiveStackedBarChart
 import com.traininghub.app.ui.components.LineChartPoint
 import com.traininghub.app.ui.components.LineChartSeries
 import com.traininghub.app.ui.components.StackedBarEntry
+import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.theme.ChartPalette
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     data: DashboardData,
@@ -85,17 +85,9 @@ fun DashboardScreen(
     onAskCoachWorkout: (WorkoutLogRow) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text("Training Dashboard", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = if (isSyncing) "Syncing Hevy & Strava..." else Formatters.syncTimestamp(lastSyncEpochMs),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
+        TrainingHubTopBar(
+            title = "Training Dashboard",
+            subtitle = if (isSyncing) "Syncing Hevy & Strava..." else Formatters.syncTimestamp(lastSyncEpochMs),
             actions = {
                 if (isSyncing) {
                     CircularProgressIndicator(

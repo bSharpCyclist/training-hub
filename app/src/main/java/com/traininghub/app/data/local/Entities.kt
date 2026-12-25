@@ -123,6 +123,14 @@ data class StravaBikeEntity(
     val isPrimary: Boolean
 )
 
+@Entity(tableName = "coach_threads")
+data class CoachThreadEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "coach_messages")
 data class CoachMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

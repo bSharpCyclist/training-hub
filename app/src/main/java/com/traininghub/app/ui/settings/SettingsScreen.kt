@@ -105,17 +105,9 @@ fun SettingsScreen(
     var athleteNotes by remember(state.athleteNotes) { mutableStateOf(state.athleteNotes) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text("Settings & Connections", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Credentials stay encrypted locally in Android Keystore",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        com.traininghub.app.ui.components.TrainingHubTopBar(
+            title = "Settings & Connections",
+            subtitle = "Credentials stay encrypted locally in Android Keystore"
         )
 
         LazyColumn(

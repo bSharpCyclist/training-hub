@@ -166,7 +166,25 @@ interface TrainingDao {
     @Query("DELETE FROM strava_bikes")
     suspend fun clearStravaBikes()
 
-    // --- Coach Chat ---
+    // --- Coach Threads & Chat ---
+    @Query("SELECT * FROM coach_threads ORDER BY updatedAtMs DESC")
+    fun observeCoachThreads(): Flow<List<CoachThreadEntity>>
+
+    @Query("SELECT * FROM coach_threads ORDER BY updatedAtMs DESC")
+    suspend fun getAllCoachThreads(): List<CoachThreadEntity>
+
+    @Query("SELECT * FROM coach_threads WHERE id = :threadId")
+    suspend fun getCoachThread(threadId: String): CoachThreadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCoachThread(thread: CoachThreadEntity)
+
+    @Query("UPDATE coach_threads SET title = :title, updatedAtMs = :updatedAtMs WHERE id = :threadId")
+    suspend fun renameCoachThread(threadId: String, title: String, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM coach_threads WHERE id = :threadId")
+    suspend fun deleteCoachThread(threadId: String)
+
     @Query("SELECT * FROM coach_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC, id ASC")
     fun observeCoachMessages(threadId: String): Flow<List<CoachMessageEntity>>
 
@@ -178,6 +196,12 @@ interface TrainingDao {
 
     @Query("DELETE FROM coach_messages WHERE threadId = :threadId")
     suspend fun clearCoachThread(threadId: String)
+
+    @Transaction
+    suspend fun deleteCoachThreadAndMessages(threadId: String) {
+        clearCoachThread(threadId)
+        deleteCoachThread(threadId)
+    }
 
     @Transaction
     suspend fun clearAllTrainingCache() {

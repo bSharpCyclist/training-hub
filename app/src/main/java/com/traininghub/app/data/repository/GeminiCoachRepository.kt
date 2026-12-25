@@ -2,6 +2,7 @@ package com.traininghub.app.data.repository
 
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.local.CoachMessageEntity
+import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.local.SecureCredentialStore
@@ -73,12 +74,31 @@ class GeminiCoachRepository(
                 require(apiKey.isNotBlank()) { "Add your Gemini API key in Settings first." }
                 val model = credentials.geminiModel.trim().ifBlank { TrainingConfig.DEFAULT_GEMINI_MODEL }
 
+                val nowMs = System.currentTimeMillis()
+                val existingThread = dao.getCoachThread(threadId)
+                val derivedTitle = deriveThreadTitle(userPrompt)
+                val threadToSave = when {
+                    existingThread == null -> CoachThreadEntity(
+                        id = threadId,
+                        title = derivedTitle,
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs
+                    )
+                    existingThread.title == DEFAULT_NEW_THREAD_TITLE -> existingThread.copy(
+                        title = derivedTitle,
+                        updatedAtMs = nowMs
+                    )
+                    else -> existingThread.copy(updatedAtMs = nowMs)
+                }
+                dao.upsertCoachThread(threadToSave)
+
                 // 1. Save user message
                 dao.insertCoachMessage(
                     CoachMessageEntity(
                         threadId = threadId,
                         role = "user",
-                        text = userPrompt.trim()
+                        text = userPrompt.trim(),
+                        createdAtMs = nowMs
                     )
                 )
 
@@ -138,13 +158,16 @@ class GeminiCoachRepository(
                     else -> "I didn't receive a response from Gemini. Try rephrasing or check your model selection in Settings."
                 }
 
+                val replyMs = System.currentTimeMillis()
                 val savedMsg = CoachMessageEntity(
                     threadId = threadId,
                     role = "model",
                     text = replyText,
-                    proposalJson = draft?.let { json.encodeToString(it) }
+                    proposalJson = draft?.let { json.encodeToString(it) },
+                    createdAtMs = replyMs
                 )
                 val insertedId = dao.insertCoachMessage(savedMsg)
+                dao.upsertCoachThread(threadToSave.copy(updatedAtMs = replyMs))
                 savedMsg.copy(id = insertedId)
             }
         }
@@ -445,5 +468,22 @@ class GeminiCoachRepository(
 
     companion object {
         const val TOOL_PROPOSE_ROUTINE = "propose_hevy_routine"
+        const val DEFAULT_NEW_THREAD_TITLE = "New Chat"
+
+        fun deriveThreadTitle(prompt: String): String {
+            val firstLine = prompt.trim()
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                .orEmpty()
+                .replace(Regex("\\s+"), " ")
+            if (firstLine.isBlank()) return "Coaching Chat"
+            val maxLen = 44
+            if (firstLine.length <= maxLen) return firstLine
+            val cut = firstLine.substring(0, maxLen)
+            val lastSpace = cut.lastIndexOf(' ')
+            val clean = if (lastSpace > 18) cut.substring(0, lastSpace) else cut
+            return clean.trimEnd('.', ',', ':', ';', ' ') + "…"
+        }
     }
 }
