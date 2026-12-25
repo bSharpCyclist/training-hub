@@ -121,11 +121,20 @@ class GeminiCoachRepository(
                     GeminiContent(role = role, parts = listOf(GeminiPart(text = fullText)))
                 }
 
+                val thinkingConfig = if (model.startsWith("gemini-4", ignoreCase = true)) {
+                    com.traininghub.app.data.remote.gemini.GeminiThinkingConfig(thinkingLevel = "medium")
+                } else null
+
                 val request = GeminiGenerateRequest(
                     systemInstruction = GeminiContent(parts = listOf(GeminiPart(text = systemPrompt))),
                     contents = contents,
                     tools = listOf(GeminiTool(functionDeclarations = listOf(proposeRoutineDeclaration()))),
-                    generationConfig = GeminiGenerationConfig(temperature = 0.4, maxOutputTokens = 4096)
+                    generationConfig = GeminiGenerationConfig(
+                        // Omit maxOutputTokens so Gemini 4 thinking models use their full native output budget (65k)
+                        // instead of exhausting a small cap on hidden thinking tokens.
+                        maxOutputTokens = null,
+                        thinkingConfig = thinkingConfig
+                    )
                 )
 
                 val response = geminiApi.generateContent(model = model, apiKey = apiKey, request = request)
@@ -133,8 +142,11 @@ class GeminiCoachRepository(
                     error("Gemini API error: ${response.error.message ?: response.error.status}")
                 }
 
-                val parts = response.candidates.firstOrNull()?.content?.parts.orEmpty()
-                val textParts = parts.mapNotNull { it.text?.takeIf { t -> t.isNotBlank() } }
+                val candidate = response.candidates.firstOrNull()
+                val parts = candidate?.content?.parts.orEmpty()
+                val textParts = parts
+                    .filter { it.thought != true }
+                    .mapNotNull { it.text?.takeIf { t -> t.isNotBlank() } }
                 val fnCall = parts.firstNotNullOfOrNull { it.functionCall }
 
                 var draft: RoutineDraft? = null
@@ -155,7 +167,11 @@ class GeminiCoachRepository(
                         }
                         append("\n\nTap **Review & Approve** below to inspect or tweak weights, sets, and rep ranges before saving to Hevy.")
                     }
-                    else -> "I didn't receive a response from Gemini. Try rephrasing or check your model selection in Settings."
+                    else -> {
+                        val reason = candidate?.finishReason ?: response.promptFeedback?.blockReason
+                        val reasonDetail = reason?.let { " (reason: $it)" }.orEmpty()
+                        "I didn't receive a response from $model$reasonDetail. Try rephrasing or switching models in Settings."
+                    }
                 }
 
                 val replyMs = System.currentTimeMillis()

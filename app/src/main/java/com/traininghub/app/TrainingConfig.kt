@@ -42,9 +42,9 @@ object TrainingConfig {
     // Gemini defaults (user can pick any live model in Settings)
     const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
     val FALLBACK_GEMINI_MODELS = listOf(
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-2.5-flash"
+        "gemini-3.5-flash-lite"
     )
 
     val DEFAULT_ATHLETE_NOTES = """
