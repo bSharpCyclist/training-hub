@@ -23,10 +23,29 @@ Personal native Android app (**Kotlin + Jetpack Compose + Room SQLite**) combini
 - **Add another Main Lift (e.g. Trap Bar Deadlift):** Add one entry to `TrainingConfig.MAIN_LIFTS` in `app/src/main/java/com/traininghub/app/TrainingConfig.kt`.
 - **Adjust Air-Bike targets or sprint thresholds:** Edit `AIRBIKE_TARGET_RPM`, `AIRBIKE_LEVEL_UP_RPM`, or `SPRINT_*` constants in `TrainingConfig.kt`.
 
-## Building & Signing
-- Open `/home/antigravity/TrainingHub` in Android Studio, or run from terminal:
+## Building & Releasing Signed APKs
+
+### Automated Signed Releases (Recommended — GitHub Actions)
+Release signing credentials are stored as encrypted GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) on this repository, so you do **not** need `release.jks` locally to ship an update that preserves installed app data and API keys.
+
+To ship a new signed release from any machine or Antigravity conversation:
+1. Increment `versionCode` and update `versionName` in `app/build.gradle.kts` (and add a lossless Room `Migration` if changing the database schema).
+2. Verify tests and compilation:
+   ```bash
+   ./gradlew testDebugUnitTest assembleDebug
+   ```
+3. Commit and push to `main`, then push a version tag (or create a GitHub Release with release notes):
+   ```bash
+   git tag v1.0.4
+   git push origin v1.0.4
+   ```
+   GitHub Actions (`.github/workflows/release.yml`) automatically runs unit tests, builds and signs the APK with the production keystore (verifying the certificate SHA-256 fingerprint), and attaches `TrainingHub-v1.0.4-release.apk` directly to the GitHub Release.
+4. You can also run **Actions → Build & Sign Release APK → Run workflow** manually on any branch to produce a signed pre-release APK artifact without creating a release tag.
+
+### Local Building
+- Open the project in Android Studio, or run from terminal:
   ```bash
-  ./gradlew testDebugUnitTest assembleRelease
+  ./gradlew testDebugUnitTest assembleDebug
   ```
-- Signed APK output: `app/build/outputs/apk/release/app-release.apk` (also copied to `TrainingHub-v1.0.0-release.apk`).
-- **Keep `release.jks` and `keystore.properties` backed up safely outside git**—reusing the same signing key lets future updates install cleanly over earlier builds and lets you register with Google's free Limited Distribution account or Google Play Internal Testing anytime.
+- Signed local builds (`./gradlew assembleRelease`) require `release.jks` and `keystore.properties` in the repo root (both are gitignored).
+
