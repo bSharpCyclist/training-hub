@@ -24,7 +24,21 @@ object ChartPalette {
     val ReferenceLine = Color(0xFF64748B)
     val SprintShade = Color(0x33F97316)
 
+    val HrZone1 = Color(0xFF64748B)         // Recovery (<60% max HR)
+    val HrZone2 = Color(0xFF0284C7)         // Aerobic (60–70%)
+    val HrZone3 = Color(0xFF059669)         // Tempo (70–80%)
+    val HrZone4 = Color(0xFFEA580C)         // Threshold (80–90%)
+    val HrZone5 = Color(0xFFE11D48)         // Peak (>=90%)
+
     val MainLiftColors = listOf(SeriesBlue, SeriesOrange, SeriesEmerald, SeriesViolet)
+
+    fun hrZoneColor(zone: Int): Color = when (zone) {
+        1 -> HrZone1
+        2 -> HrZone2
+        3 -> HrZone3
+        4 -> HrZone4
+        else -> HrZone5
+    }
 }
 
 /**

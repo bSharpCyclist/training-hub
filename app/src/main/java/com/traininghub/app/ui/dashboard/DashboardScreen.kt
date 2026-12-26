@@ -1,5 +1,7 @@
 package com.traininghub.app.ui.dashboard
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,15 +26,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +49,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,17 +56,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.ble.BleHrStatusSnapshot
+import com.traininghub.app.data.ble.BlePermissionsHelper
+import com.traininghub.app.data.ble.HrRecordingState
+import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
+import com.traininghub.app.domain.model.HrDataSource
 import com.traininghub.app.domain.model.MainLiftSummary
 import com.traininghub.app.domain.model.RideSummaryRow
+import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.ChartLegend
 import com.traininghub.app.ui.components.ChartReferenceLine
@@ -70,7 +83,9 @@ import com.traininghub.app.ui.components.LineChartPoint
 import com.traininghub.app.ui.components.LineChartSeries
 import com.traininghub.app.ui.components.StackedBarEntry
 import com.traininghub.app.ui.components.TrainingHubTopBar
+import com.traininghub.app.ui.components.WorkoutHrZonesSection
 import com.traininghub.app.ui.theme.ChartPalette
+import kotlin.math.roundToInt
 
 @Composable
 fun DashboardScreen(
@@ -79,11 +94,42 @@ fun DashboardScreen(
     lastSyncEpochMs: Long,
     syncMessage: String?,
     hasAnyApiConfigured: Boolean,
+    savedHrDeviceName: String,
+    hasSavedHrDevice: Boolean,
+    userMaxHrBpm: Int,
+    bleHrStatus: BleHrStatusSnapshot,
+    hrRecordingState: HrRecordingState,
+    onStartHrRecording: () -> Unit,
+    onStopHrRecording: () -> Unit,
+    onDeleteHrSession: (String) -> Unit,
+    onBlePermissionDenied: (String) -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onRideClick: (String) -> Unit,
     onAskCoachWorkout: (WorkoutLogRow) -> Unit
 ) {
+    val context = LocalContext.current
+    val recordingPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        // BLE permissions are required; notification permission is strongly recommended but shouldn't hard-block
+        if (BlePermissionsHelper.hasAllBlePermissions(context)) {
+            onStartHrRecording()
+        } else {
+            onBlePermissionDenied("Bluetooth permission is required to record heart rate from your Garmin strap.")
+        }
+    }
+
+    fun requestAndStartRecording() {
+        val needed = BlePermissionsHelper.requiredRecordingPermissions()
+        val hasBle = BlePermissionsHelper.hasAllBlePermissions(context)
+        if (hasBle) {
+            onStartHrRecording()
+        } else {
+            recordingPermissionLauncher.launch(needed)
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         TrainingHubTopBar(
             title = "Training Dashboard",
@@ -132,6 +178,20 @@ fun DashboardScreen(
                 }
             }
 
+            // 0. Live BLE Heart Rate Recorder (one-tap Start/Stop)
+            item {
+                LiveHrRecorderCard(
+                    hasSavedHrDevice = hasSavedHrDevice,
+                    savedHrDeviceName = savedHrDeviceName,
+                    userMaxHrBpm = userMaxHrBpm,
+                    bleHrStatus = bleHrStatus,
+                    recordingState = hrRecordingState,
+                    onStartRecording = { requestAndStartRecording() },
+                    onStopRecording = onStopHrRecording,
+                    onOpenSettings = onOpenSettings
+                )
+            }
+
             // 1. Summary Lede + 28-Day KPIs
             item {
                 SummaryLedeAndKpis(data = data)
@@ -152,6 +212,30 @@ fun DashboardScreen(
                 AirBikeSection(data = data, onRideClick = onRideClick)
             }
 
+            // 4b. Unmatched Standalone BLE HR Recordings (ready to auto-attach on next Hevy sync)
+            if (data.unmatchedHrSessions.isNotEmpty()) {
+                item {
+                    Column {
+                        Text(
+                            text = "Recorded BLE HR sessions",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Recorded directly from your HR strap. Tap Sync after finishing in Hevy to auto-attach by overlapping workout time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                items(data.unmatchedHrSessions, key = { it.sessionId }) { session ->
+                    UnmatchedHrSessionCard(
+                        detail = session,
+                        onDelete = { onDeleteHrSession(session.sessionId) }
+                    )
+                }
+            }
+
             // 5. Recent Workouts Header
             item {
                 Column {
@@ -161,7 +245,7 @@ fun DashboardScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Your 20 most recent Hevy sessions. Total volume includes warm-ups & Hevy bodyweight; HR comes from Strava.",
+                        text = "Your 20 most recent Hevy sessions. Direct BLE HR strap streams take priority over Strava summary HR; tap any workout for sets & HR curve.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -675,6 +759,298 @@ private fun RideRowItem(ride: RideSummaryRow, onClick: () -> Unit) {
 }
 
 @Composable
+private fun LiveHrRecorderCard(
+    hasSavedHrDevice: Boolean,
+    savedHrDeviceName: String,
+    userMaxHrBpm: Int,
+    bleHrStatus: BleHrStatusSnapshot,
+    recordingState: HrRecordingState,
+    onStartRecording: () -> Unit,
+    onStopRecording: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    if (recordingState.isRecording) {
+        val liveBpm = recordingState.liveBpm
+        val liveZone = liveBpm?.let { TrainingAnalyticsEngine.hrZoneForBpm(it, userMaxHrBpm) }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(ChartPalette.SeriesRose, CircleShape)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Recording HR · ${recordingState.deviceName.ifBlank { "Garmin HRM" }}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${recordingState.connectionState.label} · ${Formatters.mmss(recordingState.elapsedSec)} elapsed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    recordingState.batteryPercent?.let { pct ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.BatteryFull,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Default.Favorite,
+                        contentDescription = null,
+                        tint = ChartPalette.SeriesRose,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = liveBpm?.let { "$it" } ?: "—",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ChartPalette.SeriesRose
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "bpm",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (liveZone != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = ChartPalette.hrZoneColor(liveZone).copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "Z$liveZone ${TrainingAnalyticsEngine.hrZoneLabel(liveZone)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ChartPalette.hrZoneColor(liveZone),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = onStopRecording,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ChartPalette.SeriesRose,
+                            contentColor = androidx.compose.ui.graphics.Color.White
+                        )
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop & Save")
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                val statsLine = if (recordingState.avgBpm != null) {
+                    "Avg ${recordingState.avgBpm} · Max ${recordingState.maxBpm ?: "—"} bpm · ${recordingState.sampleCount} samples · Safe to switch to Hevy or lock screen"
+                } else {
+                    "Waiting for 1 Hz HR signal · Safe to switch to Hevy or lock screen"
+                }
+                Text(
+                    text = statsLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        return
+    }
+
+    if (hasSavedHrDevice) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Favorite,
+                    contentDescription = null,
+                    tint = ChartPalette.SeriesRose,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = savedHrDeviceName.ifBlank { "Garmin HRM" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val sub = buildString {
+                        if (bleHrStatus.liveBpm != null) {
+                            append("${bleHrStatus.liveBpm} bpm live")
+                        } else if (bleHrStatus.connectionState is com.traininghub.app.data.ble.BleConnectionState.Connecting) {
+                            append("Waiting for strap · Ready to record")
+                        } else {
+                            append("Ready to record 1 Hz lifting HR")
+                        }
+                        bleHrStatus.batteryPercent?.let { append(" · $it%") }
+                    }
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(onClick = onStartRecording) {
+                    Icon(
+                        Icons.Default.FiberManualRecord,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Record HR")
+                }
+            }
+        }
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Bluetooth,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Pair a Garmin BLE HR strap to record live lifting HR",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onOpenSettings) {
+                    Text("Set up")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnmatchedHrSessionCard(
+    detail: WorkoutHrDetail,
+    onDelete: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val durMin = (detail.durationSec / 60.0).roundToInt().coerceAtLeast(1)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${detail.deviceName} · ${Formatters.syncTimestamp(detail.startEpochMs)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$durMin min · ${detail.sampleCount} samples · Awaiting Hevy sync",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "HR ${detail.avgHr}/${detail.maxHr}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ChartPalette.SeriesRose
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = "Toggle HR curve",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.padding(top = 10.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(10.dp))
+                    WorkoutHrZonesSection(detail = detail)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onDelete) {
+                            Icon(
+                                Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete Recording", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WorkoutLogCard(
     workout: WorkoutLogRow,
     onAskCoach: () -> Unit
@@ -711,8 +1087,9 @@ private fun WorkoutLogCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                     if (workout.avgHr != null) {
+                        val hrPrefix = if (workout.hrSource == HrDataSource.BLE_STRAP) "BLE HR " else "HR "
                         Text(
-                            text = "HR ${workout.avgHr}/${workout.maxHr ?: "—"}",
+                            text = "$hrPrefix${workout.avgHr}/${workout.maxHr ?: "—"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = ChartPalette.SeriesRose
                         )
@@ -739,6 +1116,12 @@ private fun WorkoutLogCard(
 
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
+                    if (workout.hrDetail != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(Modifier.height(10.dp))
+                        WorkoutHrZonesSection(detail = workout.hrDetail)
+                        Spacer(Modifier.height(10.dp))
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(Modifier.height(8.dp))
                     workout.exercises.forEach { ex ->

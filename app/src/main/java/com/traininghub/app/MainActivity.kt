@@ -11,27 +11,37 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -41,11 +51,13 @@ import androidx.navigation.compose.rememberNavController
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.ui.MainViewModel
 import com.traininghub.app.ui.coach.CoachScreen
+import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.DashboardScreen
 import com.traininghub.app.ui.ridedetail.RideDetailScreen
 import com.traininghub.app.ui.routines.RoutineReviewScreen
 import com.traininghub.app.ui.routines.RoutinesScreen
 import com.traininghub.app.ui.settings.SettingsScreen
+import com.traininghub.app.ui.theme.ChartPalette
 import com.traininghub.app.ui.theme.LocalAppChromeColors
 import com.traininghub.app.ui.theme.TrainingHubTheme
 
@@ -68,7 +80,9 @@ class MainActivity : ComponentActivity() {
             credentials = app.credentials,
             syncRepo = app.syncRepository,
             coachRepo = app.coachRepository,
-            stravaAuth = app.stravaAuth
+            stravaAuth = app.stravaAuth,
+            bleManager = app.bleConnectionManager,
+            hrRecorder = app.hrRecordingController
         )
     }
 
@@ -91,6 +105,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackgrounded()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -121,6 +145,8 @@ private fun TrainingHubRoot(
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncBanner by viewModel.syncBanner.collectAsState()
     val settingsState by viewModel.settingsState.collectAsState()
+    val bleHrStatus by viewModel.bleHrStatus.collectAsState()
+    val hrRecordingState by viewModel.hrRecordingState.collectAsState()
     val coachThreads by viewModel.coachThreads.collectAsState()
     val activeThreadId by viewModel.activeThreadId.collectAsState()
     val coachMessages by viewModel.coachMessages.collectAsState()
@@ -153,6 +179,37 @@ private fun TrainingHubRoot(
         bottomBar = {
             if (showBottomBar) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (hrRecordingState.isRecording && currentRoute != MainTab.Dashboard.route) {
+                        Surface(
+                            color = ChartPalette.SeriesRose.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Favorite,
+                                    contentDescription = null,
+                                    tint = ChartPalette.SeriesRose,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${hrRecordingState.liveBpm ?: "—"} bpm · ${Formatters.mmss(hrRecordingState.elapsedSec)} · ${hrRecordingState.deviceName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ChartPalette.SeriesRose,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { viewModel.stopHrRecording() }) {
+                                    Text("Stop", color = ChartPalette.SeriesRose)
+                                }
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -199,6 +256,15 @@ private fun TrainingHubRoot(
                         lastSyncEpochMs = settingsState.lastSyncEpochMs,
                         syncMessage = syncBanner,
                         hasAnyApiConfigured = viewModel.hasAnyApiConfigured(),
+                        savedHrDeviceName = settingsState.savedHrDeviceName,
+                        hasSavedHrDevice = settingsState.savedHrDeviceAddress.isNotBlank(),
+                        userMaxHrBpm = settingsState.userMaxHrBpm,
+                        bleHrStatus = bleHrStatus,
+                        hrRecordingState = hrRecordingState,
+                        onStartHrRecording = { viewModel.startHrRecording() },
+                        onStopHrRecording = { viewModel.stopHrRecording() },
+                        onDeleteHrSession = { viewModel.deleteHrSession(it) },
+                        onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) },
                         onSyncNow = { viewModel.syncNow(forceFull = false) },
                         onOpenSettings = { navigateToTab(MainTab.Settings) },
                         onRideClick = { rideId ->
@@ -293,6 +359,8 @@ private fun TrainingHubRoot(
                 composable(MainTab.Settings.route) {
                     SettingsScreen(
                         state = settingsState,
+                        bleHrStatus = bleHrStatus,
+                        isHrRecording = hrRecordingState.isRecording,
                         isSyncing = isSyncing,
                         onSaveHevyKey = { viewModel.saveHevyKey(it) },
                         onTestHevy = { viewModel.testHevyKey(it) },
@@ -307,6 +375,15 @@ private fun TrainingHubRoot(
                             viewModel.saveGeminiSettings(key, model, notes)
                         },
                         onRefreshGeminiModels = { viewModel.fetchGeminiModels(it) },
+                        onStartBleScan = { hrOnly -> viewModel.startBleScan(hrOnly) },
+                        onStopBleScan = { viewModel.stopBleScan() },
+                        onSelectBleDevice = { addr, name -> viewModel.selectAndSaveHrDevice(addr, name) },
+                        onConnectSavedHr = { viewModel.connectSavedHrDevice() },
+                        onDisconnectHr = { viewModel.disconnectHrDevice() },
+                        onToggleAutoConnectHr = { viewModel.setAutoConnectHrStrap(it) },
+                        onForgetHrDevice = { viewModel.forgetSavedHrDevice() },
+                        onSaveMaxHr = { viewModel.saveUserMaxHr(it) },
+                        onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) },
                         onSyncNow = { force -> viewModel.syncNow(forceFull = force) },
                         onClearCache = { viewModel.clearLocalCache() }
                     )

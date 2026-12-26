@@ -140,3 +140,24 @@ data class CoachMessageEntity(
     val proposalJson: String? = null, // Optional RoutineDraft JSON
     val createdAtMs: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "hr_sessions",
+    indices = [Index("startEpochMs"), Index("linkedWorkoutId")]
+)
+data class HrSessionEntity(
+    @PrimaryKey val id: String,
+    val deviceAddress: String,
+    val deviceName: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val avgHr: Int?,
+    val maxHr: Int?,
+    val minHr: Int?,
+    val sampleCount: Int,
+    val timeSecJson: String,      // JSON IntArray: elapsed seconds since startEpochMs
+    val bpmJson: String,          // JSON IntArray: 1 Hz heart rate readings (bpm)
+    val rrMsJson: String = "[]",  // JSON IntArray: RR intervals in milliseconds when reported
+    val linkedWorkoutId: String? = null,
+    val isInProgress: Boolean = false
+)

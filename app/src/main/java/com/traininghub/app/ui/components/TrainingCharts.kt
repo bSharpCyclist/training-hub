@@ -654,3 +654,331 @@ fun RideStreamProfileChart(
         }
     }
 }
+
+/**
+ * Scrubbable 1 Hz Lifting Heart Rate Curve + Time-in-Zone Breakdown for expanded workouts
+ * and standalone BLE HR sessions.
+ */
+@Composable
+fun WorkoutHrZonesSection(
+    detail: com.traininghub.app.domain.model.WorkoutHrDetail,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Heart Rate Curve (1 Hz BLE)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = detail.deviceName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Compact recovery & peak metrics row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            HrMetricPill("Avg", "${detail.avgHr} bpm", Modifier.weight(1f))
+            HrMetricPill(
+                "Peak",
+                "${detail.maxHr} @ ${Formatters.mmss(detail.peakAtSec)}",
+                Modifier.weight(1.25f)
+            )
+            detail.recoveryFloorBpm?.let { floor ->
+                HrMetricPill("Floor", "$floor bpm", Modifier.weight(1f))
+            }
+            detail.postPeakDrop1MinBpm?.let { drop ->
+                HrMetricPill("1m Drop", "-$drop bpm", Modifier.weight(1f))
+            }
+        }
+
+        WorkoutHrProfileChart(detail = detail)
+
+        // Stacked 5-zone proportion bar
+        Text(
+            text = "Time in HR Zones (Max HR ${detail.maxHrConfigBpm} bpm)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        val totalSec = detail.zones.sumOf { it.seconds }.coerceAtLeast(1)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(5.dp)),
+            horizontalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            detail.zones.forEach { z ->
+                if (z.seconds > 0) {
+                    val weight = (z.seconds.toFloat() / totalSec.toFloat()).coerceAtLeast(0.02f)
+                    Box(
+                        modifier = Modifier
+                            .weight(weight)
+                            .height(10.dp)
+                            .background(ChartPalette.hrZoneColor(z.zone), RoundedCornerShape(3.dp))
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            detail.zones.forEach { z ->
+                val rangeText = if (z.maxBpm != null) {
+                    if (z.minBpm == 0) "<${z.maxBpm + 1}" else "${z.minBpm}–${z.maxBpm}"
+                } else {
+                    "${z.minBpm}+"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(ChartPalette.hrZoneColor(z.zone), RoundedCornerShape(2.dp))
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Z${z.zone} ${z.label} ($rangeText)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = Formatters.mmss(z.seconds),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${z.percent}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(34.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HrMetricPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun WorkoutHrProfileChart(
+    detail: com.traininghub.app.domain.model.WorkoutHrDetail,
+    chartHeight: Dp = 175.dp,
+    modifier: Modifier = Modifier
+) {
+    val points = detail.points
+    if (points.isEmpty()) return
+
+    var scrubbedPoint by remember(detail.sessionId, points.size) {
+        mutableStateOf<com.traininghub.app.domain.model.HrStreamPoint?>(null)
+    }
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+
+    val maxT = max(1, points.last().tSec)
+    val minHrRaw = points.minOf { it.bpm }
+    val maxHrRaw = points.maxOf { it.bpm }
+    val yMin = ((minHrRaw - 10) / 10 * 10).coerceAtLeast(40)
+    val yMax = max(yMin + 30, ((maxHrRaw + 14) / 10) * 10)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        scrubbedPoint?.let { pt ->
+            val zone = com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
+                .hrZoneForBpm(pt.bpm, detail.maxHrConfigBpm)
+            val zoneLabel = com.traininghub.app.domain.analytics.TrainingAnalyticsEngine.hrZoneLabel(zone)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(ChartPalette.hrZoneColor(zone), RoundedCornerShape(4.dp))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${Formatters.mmss(pt.tSec)} · ${pt.bpm} bpm · Z$zone $zoneLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(chartHeight)
+                .pointerInput(detail.sessionId, points.size) {
+                    fun pick(x: Float) {
+                        val leftPad = 78f
+                        val rightPad = 18f
+                        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                        val frac = ((x - leftPad) / plotW).coerceIn(0f, 1f)
+                        val targetT = (frac * maxT).roundToInt()
+                        scrubbedPoint = points.minByOrNull { abs(it.tSec - targetT) }
+                    }
+                    detectTapGestures { pick(it.x) }
+                }
+                .pointerInput(detail.sessionId, points.size) {
+                    detectHorizontalDragGestures { change, _ ->
+                        val leftPad = 78f
+                        val rightPad = 18f
+                        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                        val frac = ((change.position.x - leftPad) / plotW).coerceIn(0f, 1f)
+                        val targetT = (frac * maxT).roundToInt()
+                        scrubbedPoint = points.minByOrNull { abs(it.tSec - targetT) }
+                    }
+                }
+        ) {
+            val leftPad = 78f
+            val rightPad = 18f
+            val topPad = 16f
+            val bottomPad = 46f
+            val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+            val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+            fun xOf(t: Int): Float = leftPad + (t.toFloat() / maxT.toFloat()) * plotW
+            fun yOf(bpm: Int): Float =
+                topPad + (1f - ((bpm - yMin).toFloat() / (yMax - yMin).toFloat()).coerceIn(0f, 1f)) * plotH
+
+            val textPaint = Paint().apply {
+                color = labelColor
+                textSize = 24f
+                isAntiAlias = true
+            }
+
+            // Horizontal gridlines
+            for (i in 0..3) {
+                val frac = i / 3f
+                val bpmVal = (yMin + (yMax - yMin) * frac).roundToInt()
+                val py = topPad + (1f - frac) * plotH
+                drawLine(gridColor, Offset(leftPad, py), Offset(size.width - rightPad, py), strokeWidth = 1.5f)
+                textPaint.textAlign = Paint.Align.RIGHT
+                drawContext.canvas.nativeCanvas.drawText("$bpmVal", leftPad - 10f, py + 8f, textPaint)
+            }
+
+            // Average HR dashed line
+            val avgY = yOf(detail.avgHr)
+            val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+            drawLine(
+                color = ChartPalette.ReferenceLine,
+                start = Offset(leftPad, avgY),
+                end = Offset(size.width - rightPad, avgY),
+                strokeWidth = 2f,
+                pathEffect = dash
+            )
+
+            // X-axis time ticks
+            textPaint.textAlign = Paint.Align.CENTER
+            val xMarks = listOf(0, maxT / 3, (maxT * 2) / 3, maxT)
+            xMarks.forEach { sec ->
+                drawContext.canvas.nativeCanvas.drawText(
+                    Formatters.mmss(sec),
+                    xOf(sec),
+                    size.height - 10f,
+                    textPaint
+                )
+            }
+
+            // Downsample gracefully if long session (> 450 samples)
+            val stride = max(1, points.size / 450)
+            val sampled = points.filterIndexed { i, _ -> i % stride == 0 || i == points.lastIndex }
+
+            if (sampled.size >= 2) {
+                val linePath = Path().apply {
+                    moveTo(xOf(sampled.first().tSec), yOf(sampled.first().bpm))
+                    for (i in 1 until sampled.size) {
+                        lineTo(xOf(sampled[i].tSec), yOf(sampled[i].bpm))
+                    }
+                }
+                val fillPath = Path().apply {
+                    addPath(linePath)
+                    lineTo(xOf(sampled.last().tSec), topPad + plotH)
+                    lineTo(xOf(sampled.first().tSec), topPad + plotH)
+                    close()
+                }
+                drawPath(fillPath, ChartPalette.SeriesRose.copy(alpha = 0.14f))
+                drawPath(
+                    path = linePath,
+                    color = ChartPalette.SeriesRose,
+                    style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            } else {
+                val p = sampled.first()
+                drawCircle(ChartPalette.SeriesRose, 6f, Offset(xOf(p.tSec), yOf(p.bpm)))
+            }
+
+            // Highlight peak point
+            drawCircle(
+                color = ChartPalette.SeriesRose,
+                radius = 5.5f,
+                center = Offset(xOf(detail.peakAtSec), yOf(detail.maxHr))
+            )
+
+            // Scrubber cursor
+            scrubbedPoint?.let { pt ->
+                val sx = xOf(pt.tSec)
+                drawLine(
+                    color = ChartPalette.SeriesRose,
+                    start = Offset(sx, topPad),
+                    end = Offset(sx, topPad + plotH),
+                    strokeWidth = 2.5f
+                )
+                drawCircle(ChartPalette.SeriesRose, 8f, Offset(sx, yOf(pt.bpm)))
+            }
+        }
+    }
+}

@@ -197,14 +197,24 @@ class GeminiCoachRepository(
         val rides = dao.getAllStravaRides()
         val streams = dao.getAllStravaRideStreams()
         val liftHr = dao.getAllStravaLiftHr()
+        val hrSessions = dao.getAllHrSessions()
         val routines = dao.getAllRoutines()
+        val maxHrBpm = credentials.userMaxHrBpm
 
-        val dashboard = TrainingAnalyticsEngine.buildDashboard(sets, bodyweights, rides, streams, liftHr)
+        val dashboard = TrainingAnalyticsEngine.buildDashboard(
+            sets = sets,
+            bodyweights = bodyweights,
+            rides = rides,
+            streams = streams,
+            liftHr = liftHr,
+            hrSessions = hrSessions,
+            maxHrBpm = maxHrBpm
+        )
         val zone = ZoneId.systemDefault()
 
         return buildString {
             appendLine("You are the user's personal strength and conditioning coach inside their Android app Training Hub.")
-            appendLine("You have live access to their combined Hevy (lifting, bodyweight, routines) and Strava (REP Strive Airbike intervals & lifting HR) data below.")
+            appendLine("You have live access to their combined Hevy (lifting, bodyweight, routines), Strava (REP Strive Airbike intervals & lifting HR), and direct Garmin BLE 1 Hz heart rate strap recordings below.")
             appendLine("Be concise, direct, data-driven, and practical. Always express lifting weights in pounds (lb).")
             appendLine()
             appendLine("## Routine Proposal Rule")
@@ -214,6 +224,7 @@ class GeminiCoachRepository(
             appendLine()
             appendLine("## Athlete & Equipment Notes")
             appendLine(credentials.athleteNotes.ifBlank { TrainingConfig.DEFAULT_ATHLETE_NOTES })
+            appendLine("- Configured Max HR for 5-zone breakdown: $maxHrBpm bpm.")
             appendLine()
 
             if (dashboard.latestBodyweightLb != null) {
@@ -234,7 +245,20 @@ class GeminiCoachRepository(
                 appendLine("## Recent Hevy Workouts (newest first)")
                 dashboard.recentWorkouts.take(10).forEach { w ->
                     val dStr = Instant.ofEpochMilli(w.startEpochMs).atZone(zone).format(dateFmt)
-                    val hrStr = if (w.avgHr != null) ", HR ${w.avgHr}/${w.maxHr ?: "-"} bpm" else ""
+                    val hrStr = when {
+                        w.hrDetail != null -> {
+                            val d = w.hrDetail
+                            val peakTime = "%d:%02d".format(d.peakAtSec / 60, d.peakAtSec % 60)
+                            val floor = d.recoveryFloorBpm?.let { ", recovery floor $it bpm" }.orEmpty()
+                            val drop = d.postPeakDrop1MinBpm?.let { ", 1m post-peak drop -$it bpm" }.orEmpty()
+                            val zoneStr = d.zones
+                                .filter { it.percent > 0 }
+                                .joinToString(" ") { "Z${it.zone}:${it.percent}%" }
+                            ", HR ${d.avgHr}/${d.maxHr} bpm [BLE 1Hz (${d.deviceName}); peak @ $peakTime$floor$drop; zones $zoneStr]"
+                        }
+                        w.avgHr != null -> ", HR ${w.avgHr}/${w.maxHr ?: "-"} bpm (Strava)"
+                        else -> ""
+                    }
                     appendLine("### $dStr — ${w.title} (${w.minutes}m, ${w.workingSets} working sets, ${w.volumeLb} lb vol$hrStr)")
                     w.exercises.forEach { ex ->
                         val setStr = ex.sets.joinToString(", ") { s ->
@@ -251,6 +275,19 @@ class GeminiCoachRepository(
                         val note = ex.notes?.takeIf { it.isNotBlank() }?.let { " [note: $it]" } ?: ""
                         appendLine("  - ${ex.title}: $setStr$note")
                     }
+                }
+                appendLine()
+            }
+
+            if (dashboard.unmatchedHrSessions.isNotEmpty()) {
+                appendLine("## Recent Standalone BLE Heart Rate Recordings (not yet matched to a synced Hevy workout)")
+                dashboard.unmatchedHrSessions.take(3).forEach { d ->
+                    val dStr = Instant.ofEpochMilli(d.startEpochMs).atZone(zone).format(dateFmt)
+                    val durMin = (d.durationSec / 60.0).roundToInt().coerceAtLeast(1)
+                    val floor = d.recoveryFloorBpm?.let { ", recovery floor $it bpm" }.orEmpty()
+                    val drop = d.postPeakDrop1MinBpm?.let { ", 1m post-peak drop -$it bpm" }.orEmpty()
+                    val zoneStr = d.zones.filter { it.percent > 0 }.joinToString(" ") { "Z${it.zone}:${it.percent}%" }
+                    appendLine("- $dStr (${durMin}m, ${d.deviceName}): Avg ${d.avgHr} / Peak ${d.maxHr} bpm$floor$drop; zones $zoneStr")
                 }
                 appendLine()
             }

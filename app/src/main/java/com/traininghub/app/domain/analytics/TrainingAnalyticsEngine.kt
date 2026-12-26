@@ -2,6 +2,7 @@ package com.traininghub.app.domain.analytics
 
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.local.BodyMeasurementEntity
+import com.traininghub.app.data.local.HrSessionEntity
 import com.traininghub.app.data.local.StravaLiftHrEntity
 import com.traininghub.app.data.local.StravaRideEntity
 import com.traininghub.app.data.local.StravaRideStreamEntity
@@ -9,6 +10,9 @@ import com.traininghub.app.data.local.WorkoutSetEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.DashboardKpis
+import com.traininghub.app.domain.model.HrDataSource
+import com.traininghub.app.domain.model.HrStreamPoint
+import com.traininghub.app.domain.model.HrZoneBreakdown
 import com.traininghub.app.domain.model.MainLiftPoint
 import com.traininghub.app.domain.model.MainLiftSummary
 import com.traininghub.app.domain.model.RideDetailData
@@ -18,6 +22,7 @@ import com.traininghub.app.domain.model.RideSummaryRow
 import com.traininghub.app.domain.model.SprintDetail
 import com.traininghub.app.domain.model.WeeklyStat
 import com.traininghub.app.domain.model.WorkoutExerciseDetail
+import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.domain.model.WorkoutSetDetail
 import java.time.DayOfWeek
@@ -28,12 +33,13 @@ import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
  * Pure-Kotlin analytics engine matching 100% of the Claude Training Dashboard formulas,
- * plus per-ride sprint-by-sprint breakdown.
+ * plus per-ride sprint-by-sprint breakdown and direct BLE 1 Hz heart rate analytics.
  */
 object TrainingAnalyticsEngine {
 
@@ -45,6 +51,8 @@ object TrainingAnalyticsEngine {
         rides: List<StravaRideEntity>,
         streams: List<StravaRideStreamEntity>,
         liftHr: List<StravaLiftHrEntity>,
+        hrSessions: List<HrSessionEntity> = emptyList(),
+        maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
         nowEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DashboardData {
@@ -69,8 +77,24 @@ object TrainingAnalyticsEngine {
 
         val rideRows = buildRideTable(rides, rideIntervals)
         val kpis = computeKpis(sets, rides, rideIntervals, nowEpochMs)
-        val recentWorkouts = computeWorkoutLog(sets, sortedBw, liftHr, zoneId)
-            .take(TrainingConfig.RECENT_WORKOUTS_LIMIT)
+        val allWorkouts = computeWorkoutLog(
+            sets = sets,
+            sortedBodyweights = sortedBw,
+            liftHr = liftHr,
+            zoneId = zoneId,
+            hrSessions = hrSessions,
+            maxHrBpm = maxHrBpm
+        )
+        val matchedSessionIds = allWorkouts.mapNotNull { it.hrDetail?.sessionId }.toSet()
+        val unmatchedHr = hrSessions
+            .asSequence()
+            .filter { !it.isInProgress && it.sampleCount > 0 && it.id !in matchedSessionIds }
+            .sortedByDescending { it.startEpochMs }
+            .mapNotNull { buildWorkoutHrDetail(it, maxHrBpm) }
+            .take(10)
+            .toList()
+
+        val recentWorkouts = allWorkouts.take(TrainingConfig.RECENT_WORKOUTS_LIMIT)
         val latestBw = sortedBw.lastOrNull()
 
         return DashboardData(
@@ -81,6 +105,7 @@ object TrainingAnalyticsEngine {
             rideIntervals = rideIntervals,
             rideRows = rideRows,
             recentWorkouts = recentWorkouts,
+            unmatchedHrSessions = unmatchedHr,
             latestBodyweightLb = latestBw?.weightLb,
             latestBodyweightDate = latestBw?.date
         )
@@ -464,7 +489,9 @@ object TrainingAnalyticsEngine {
         sets: List<WorkoutSetEntity>,
         sortedBodyweights: List<BodyMeasurementEntity>,
         liftHr: List<StravaLiftHrEntity>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        hrSessions: List<HrSessionEntity> = emptyList(),
+        maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM
     ): List<WorkoutLogRow> {
         data class TopSet(
             val name: String,
@@ -532,16 +559,42 @@ object TrainingAnalyticsEngine {
             return "$cleanName $detail".trim()
         }
 
-        fun matchHr(startMs: Long): Pair<Int?, Int?> {
+        fun matchStravaHr(startMs: Long): Pair<Int?, Int?> {
             val match = liftHr.minByOrNull { abs(it.startEpochMs - startMs) }
                 ?.takeIf { abs(it.startEpochMs - startMs) <= TrainingConfig.STRAVA_HR_MATCH_WINDOW_MS }
             return Pair(match?.avgHr?.roundToInt(), match?.maxHr?.roundToInt())
         }
 
+        val usedBleSessionIds = hashSetOf<String>()
+
         return map.values
             .sortedByDescending { it.startMs }
             .map { w ->
-                val (avgHr, maxHr) = matchHr(w.startMs)
+                val bleSession = matchHrSessionForWorkout(
+                    workoutId = w.id,
+                    workoutStartMs = w.startMs,
+                    workoutEndMs = w.endMs,
+                    hrSessions = hrSessions.filter { it.id !in usedBleSessionIds }
+                )
+                val bleDetail = bleSession?.let { sess ->
+                    buildWorkoutHrDetail(sess, maxHrBpm)?.also { usedBleSessionIds += sess.id }
+                }
+
+                val avgHr: Int?
+                val maxHr: Int?
+                val hrSource: HrDataSource
+                if (bleDetail != null) {
+                    // Direct BLE 1 Hz strap stream takes priority over Strava summary-only HR
+                    avgHr = bleDetail.avgHr
+                    maxHr = bleDetail.maxHr
+                    hrSource = HrDataSource.BLE_STRAP
+                } else {
+                    val (sAvg, sMax) = matchStravaHr(w.startMs)
+                    avgHr = sAvg
+                    maxHr = sMax
+                    hrSource = if (sAvg != null || sMax != null) HrDataSource.STRAVA else HrDataSource.NONE
+                }
+
                 val minutes = (((w.endMs - w.startMs).coerceAtLeast(0L)) / 60_000.0).roundToInt()
                 val topSummary = w.topByExerciseIdx.entries
                     .sortedBy { it.key }
@@ -575,10 +628,219 @@ object TrainingAnalyticsEngine {
                     volumeLb = w.volumeLb.roundToLong(),
                     avgHr = avgHr,
                     maxHr = maxHr,
+                    hrSource = hrSource,
+                    hrDetail = bleDetail,
                     topSetsSummary = topSummary,
                     exercises = exercises
                 )
             }
+    }
+
+    /**
+     * Auto-attaches a recorded BLE HR session to a synced Hevy workout by explicit link
+     * or by overlapping start/end timestamps (picking the session with the strongest overlap).
+     */
+    fun matchHrSessionForWorkout(
+        workoutId: String,
+        workoutStartMs: Long,
+        workoutEndMs: Long,
+        hrSessions: List<HrSessionEntity>
+    ): HrSessionEntity? {
+        val eligible = hrSessions.filter { !it.isInProgress && it.sampleCount > 0 }
+        if (eligible.isEmpty()) return null
+
+        eligible.firstOrNull { it.linkedWorkoutId == workoutId }?.let { return it }
+
+        val wEnd = max(workoutEndMs, workoutStartMs)
+        val wDur = wEnd - workoutStartMs
+        val bufferMs = TrainingConfig.BLE_HR_WORKOUT_MATCH_BUFFER_MS
+
+        var bestSession: HrSessionEntity? = null
+        var bestOverlapMs = -1L
+        var bestStartDiffMs = Long.MAX_VALUE
+
+        for (s in eligible) {
+            if (!s.linkedWorkoutId.isNullOrBlank() && s.linkedWorkoutId != workoutId) continue
+            val sEnd = max(s.endEpochMs, s.startEpochMs)
+            val sDur = sEnd - s.startEpochMs
+
+            val directOverlap = min(wEnd, sEnd) - max(workoutStartMs, s.startEpochMs)
+            val bufferedOverlap = min(wEnd + bufferMs, sEnd) - max(workoutStartMs - bufferMs, s.startEpochMs)
+            val startDiff = abs(s.startEpochMs - workoutStartMs)
+
+            val minShortDur = min(wDur, sDur)
+            val matches = when {
+                directOverlap >= 30_000L -> true
+                directOverlap > 0L && minShortDur > 0L && directOverlap >= (minShortDur * 0.25).toLong() -> true
+                bufferedOverlap > 0L && startDiff <= bufferMs -> true
+                else -> false
+            }
+
+            if (matches) {
+                val effectiveOverlap = max(0L, directOverlap)
+                if (effectiveOverlap > bestOverlapMs ||
+                    (effectiveOverlap == bestOverlapMs && startDiff < bestStartDiffMs)
+                ) {
+                    bestOverlapMs = effectiveOverlap
+                    bestStartDiffMs = startDiff
+                    bestSession = s
+                }
+            }
+        }
+        return bestSession
+    }
+
+    /**
+     * Standard 5-zone HR classification based on % of configured Max HR:
+     * Z1 <60%, Z2 60–70%, Z3 70–80%, Z4 80–90%, Z5 >=90%.
+     */
+    fun hrZoneForBpm(bpm: Int, maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM): Int {
+        val safeMax = maxHrBpm.coerceIn(
+            TrainingConfig.MIN_CONFIGURABLE_MAX_HR_BPM,
+            TrainingConfig.MAX_CONFIGURABLE_MAX_HR_BPM
+        )
+        val z2Start = (safeMax * 0.60).roundToInt()
+        val z3Start = (safeMax * 0.70).roundToInt()
+        val z4Start = (safeMax * 0.80).roundToInt()
+        val z5Start = (safeMax * 0.90).roundToInt()
+        return when {
+            bpm < z2Start -> 1
+            bpm < z3Start -> 2
+            bpm < z4Start -> 3
+            bpm < z5Start -> 4
+            else -> 5
+        }
+    }
+
+    fun hrZoneLabel(zone: Int): String = when (zone) {
+        1 -> "Recovery"
+        2 -> "Aerobic"
+        3 -> "Tempo"
+        4 -> "Threshold"
+        else -> "Peak"
+    }
+
+    /**
+     * Builds full lifting HR curve, 5-zone time breakdown, and recovery/peak metrics
+     * from a stored [HrSessionEntity].
+     */
+    fun buildWorkoutHrDetail(
+        session: HrSessionEntity,
+        maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM
+    ): WorkoutHrDetail? {
+        val times = decodeIntList(session.timeSecJson)
+        val bpms = decodeIntList(session.bpmJson)
+        val n = min(times.size, bpms.size)
+        if (n == 0) return null
+
+        val points = ArrayList<HrStreamPoint>(n)
+        for (i in 0 until n) {
+            val b = bpms[i]
+            if (b > 0) {
+                points += HrStreamPoint(tSec = times[i].coerceAtLeast(0), bpm = b)
+            }
+        }
+        if (points.isEmpty()) return null
+        points.sortBy { it.tSec }
+
+        val safeMaxHr = maxHrBpm.coerceIn(
+            TrainingConfig.MIN_CONFIGURABLE_MAX_HR_BPM,
+            TrainingConfig.MAX_CONFIGURABLE_MAX_HR_BPM
+        )
+
+        var sumBpm = 0L
+        var peakPoint = points.first()
+        var minBpm = points.first().bpm
+        for (p in points) {
+            sumBpm += p.bpm
+            if (p.bpm > peakPoint.bpm) peakPoint = p
+            if (p.bpm < minBpm) minBpm = p.bpm
+        }
+        val avgBpm = (sumBpm.toDouble() / points.size).roundToInt()
+
+        // Between-set recovery floor: 20th percentile BPM when enough samples exist
+        val recoveryFloor = if (points.size >= 10) {
+            val sortedBpms = points.map { it.bpm }.sorted()
+            sortedBpms[(sortedBpms.lastIndex * 0.20).toInt().coerceIn(0, sortedBpms.lastIndex)]
+        } else null
+
+        // 1-minute post-peak HR recovery drop (HRR-60s): peak BPM minus min BPM 45–75s after peak
+        val postPeakDrop1Min = computePostPeakDrop1Min(points, peakPoint)
+
+        // Time-in-zone calculation (capped gap per tick so sensor drops don't distort totals)
+        val zoneSec = IntArray(6) // 1..5 used
+        for (i in points.indices) {
+            val dt = if (i < points.lastIndex) {
+                (points[i + 1].tSec - points[i].tSec).coerceIn(1, TrainingConfig.BLE_HR_MAX_SAMPLE_GAP_SEC)
+            } else {
+                1
+            }
+            val z = hrZoneForBpm(points[i].bpm, safeMaxHr)
+            zoneSec[z] += dt
+        }
+        val totalZoneSec = (1..5).sumOf { zoneSec[it] }.coerceAtLeast(1)
+
+        val z2Start = (safeMaxHr * 0.60).roundToInt()
+        val z3Start = (safeMaxHr * 0.70).roundToInt()
+        val z4Start = (safeMaxHr * 0.80).roundToInt()
+        val z5Start = (safeMaxHr * 0.90).roundToInt()
+
+        val bounds = listOf(
+            Triple(1, 0, z2Start - 1),
+            Triple(2, z2Start, z3Start - 1),
+            Triple(3, z3Start, z4Start - 1),
+            Triple(4, z4Start, z5Start - 1),
+            Triple(5, z5Start, null)
+        )
+
+        val zones = bounds.map { (z, lo, hi) ->
+            val sec = zoneSec[z]
+            HrZoneBreakdown(
+                zone = z,
+                label = hrZoneLabel(z),
+                minBpm = lo,
+                maxBpm = hi,
+                seconds = sec,
+                percent = ((sec * 100.0) / totalZoneSec).roundToInt()
+            )
+        }
+
+        val durationSec = max(
+            points.last().tSec - points.first().tSec + 1,
+            ((session.endEpochMs - session.startEpochMs) / 1_000L).toInt().coerceAtLeast(points.size)
+        )
+
+        return WorkoutHrDetail(
+            sessionId = session.id,
+            deviceName = session.deviceName,
+            startEpochMs = session.startEpochMs,
+            endEpochMs = session.endEpochMs,
+            avgHr = avgBpm,
+            maxHr = peakPoint.bpm,
+            minHr = minBpm,
+            sampleCount = points.size,
+            durationSec = durationSec,
+            peakAtSec = peakPoint.tSec,
+            recoveryFloorBpm = recoveryFloor,
+            postPeakDrop1MinBpm = postPeakDrop1Min,
+            maxHrConfigBpm = safeMaxHr,
+            zones = zones,
+            points = points
+        )
+    }
+
+    private fun computePostPeakDrop1Min(
+        points: List<HrStreamPoint>,
+        peakPoint: HrStreamPoint
+    ): Int? {
+        val windowPrimary = points.filter { it.tSec in (peakPoint.tSec + 45)..(peakPoint.tSec + 75) }
+        val chosen = if (windowPrimary.isNotEmpty()) {
+            windowPrimary
+        } else {
+            points.filter { it.tSec in (peakPoint.tSec + 30)..(peakPoint.tSec + 90) }
+        }
+        val lowestAfterPeak = chosen.minOfOrNull { it.bpm } ?: return null
+        return (peakPoint.bpm - lowestAfterPeak).coerceAtLeast(0)
     }
 
     private fun decodeIntList(raw: String): List<Int> =

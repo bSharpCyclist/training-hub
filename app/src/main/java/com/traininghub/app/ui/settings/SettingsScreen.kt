@@ -1,5 +1,10 @@
 package com.traininghub.app.ui.settings
 
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,16 +18,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,9 +46,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,14 +56,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.ble.BleConnectionState
+import com.traininghub.app.data.ble.BleHrStatusSnapshot
+import com.traininghub.app.data.ble.BlePermissionsHelper
 import com.traininghub.app.data.local.StravaBikeEntity
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.SectionCard
+import com.traininghub.app.ui.theme.ChartPalette
 
 data class SettingsUiState(
     val hevyApiKey: String = "",
@@ -65,12 +84,18 @@ data class SettingsUiState(
     val geminiModel: String = TrainingConfig.DEFAULT_GEMINI_MODEL,
     val availableModels: List<String> = TrainingConfig.FALLBACK_GEMINI_MODELS,
     val athleteNotes: String = TrainingConfig.DEFAULT_ATHLETE_NOTES,
+    val savedHrDeviceAddress: String = "",
+    val savedHrDeviceName: String = "",
+    val savedHrBatteryPercent: Int = -1,
+    val autoConnectHrStrap: Boolean = true,
+    val userMaxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
     val lastSyncEpochMs: Long = 0L,
     val lastSyncSummary: String = "",
     val cachedWorkoutCount: Int = 0,
     val cachedRideCount: Int = 0,
     val cachedStreamCount: Int = 0,
     val cachedTemplateCount: Int = 0,
+    val cachedHrSessionCount: Int = 0,
     val statusBanner: String? = null
 )
 
@@ -78,6 +103,8 @@ data class SettingsUiState(
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
+    bleHrStatus: BleHrStatusSnapshot,
+    isHrRecording: Boolean,
     isSyncing: Boolean,
     onSaveHevyKey: (String) -> Unit,
     onTestHevy: (String) -> Unit,
@@ -87,9 +114,20 @@ fun SettingsScreen(
     onSelectBike: (gearId: String, gearName: String) -> Unit,
     onSaveGeminiSettings: (apiKey: String, model: String, athleteNotes: String) -> Unit,
     onRefreshGeminiModels: (String) -> Unit,
+    onStartBleScan: (filterHeartRateOnly: Boolean) -> Unit,
+    onStopBleScan: () -> Unit,
+    onSelectBleDevice: (address: String, name: String) -> Unit,
+    onConnectSavedHr: () -> Unit,
+    onDisconnectHr: () -> Unit,
+    onToggleAutoConnectHr: (Boolean) -> Unit,
+    onForgetHrDevice: () -> Unit,
+    onSaveMaxHr: (Int) -> Unit,
+    onBlePermissionDenied: (String) -> Unit,
     onSyncNow: (forceFull: Boolean) -> Unit,
     onClearCache: () -> Unit
 ) {
+    val context: Context = LocalContext.current
+
     var hevyKey by remember(state.hevyApiKey) { mutableStateOf(state.hevyApiKey) }
     var showHevyKey by remember { mutableStateOf(false) }
 
@@ -103,6 +141,32 @@ fun SettingsScreen(
     var geminiModel by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var athleteNotes by remember(state.athleteNotes) { mutableStateOf(state.athleteNotes) }
+
+    var maxHrInput by remember(state.userMaxHrBpm) { mutableStateOf(state.userMaxHrBpm.toString()) }
+    var showDevicePicker by remember { mutableStateOf(false) }
+    var pendingBleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.all { it }
+        val action = pendingBleAction
+        pendingBleAction = null
+        if (allGranted) {
+            action?.invoke()
+        } else {
+            onBlePermissionDenied("Bluetooth permission is required to scan and connect to your Garmin HR strap.")
+        }
+    }
+
+    fun runWithBlePermission(action: () -> Unit) {
+        if (BlePermissionsHelper.hasAllBlePermissions(context)) {
+            action()
+        } else {
+            pendingBleAction = action
+            blePermissionLauncher.launch(BlePermissionsHelper.requiredScanAndConnectPermissions())
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         com.traininghub.app.ui.components.TrainingHubTopBar(
@@ -363,10 +427,369 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Sync & Local Cache
+            // 4. Bluetooth Heart Rate Strap (BLE 0x180D)
+            item {
+                val hasSavedStrap = state.savedHrDeviceAddress.isNotBlank()
+                val isConnected = bleHrStatus.connectionState is BleConnectionState.Connected
+                val isBusyConnecting = bleHrStatus.connectionState is BleConnectionState.Connecting ||
+                    bleHrStatus.connectionState is BleConnectionState.Reconnecting
+                val batteryPct = bleHrStatus.batteryPercent
+                    ?: state.savedHrBatteryPercent.takeIf { it in 0..100 }
+
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (isConnected) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
+                            contentDescription = null,
+                            tint = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "4. Garmin / BLE Heart Rate Strap",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isConnected) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "Connected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Pair any standard BLE heart rate strap (Garmin HRM-Dual, HRM-Pro, HRM-Pro Plus, HRM 200/600) broadcasting GATT 0x180D. Works concurrently alongside Hevy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (hasSavedStrap) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = state.savedHrDeviceName.ifBlank { "Garmin HRM" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${state.savedHrDeviceAddress} · ${bleHrStatus.connectionState.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (bleHrStatus.liveBpm != null) {
+                                        Surface(
+                                            color = ChartPalette.SeriesRose.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(16.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Favorite,
+                                                    contentDescription = null,
+                                                    tint = ChartPalette.SeriesRose,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = "${bleHrStatus.liveBpm} bpm",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ChartPalette.SeriesRose
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (batteryPct != null || bleHrStatus.sensorContactDetected != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        if (batteryPct != null) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Default.BatteryFull,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(Modifier.width(3.dp))
+                                                Text(
+                                                    text = "Battery $batteryPct%",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        bleHrStatus.sensorContactDetected?.let { contact ->
+                                            Text(
+                                                text = if (contact) "Strap contact: good" else "Strap contact: not detected",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (contact) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!bleHrStatus.lastError.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = bleHrStatus.lastError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (hasSavedStrap) {
+                            if (isConnected || isBusyConnecting) {
+                                OutlinedButton(
+                                    onClick = onDisconnectHr,
+                                    enabled = !isHrRecording
+                                ) {
+                                    Text(if (isHrRecording) "Recording..." else "Disconnect")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { runWithBlePermission { onConnectSavedHr() } }
+                                ) {
+                                    Text("Connect")
+                                }
+                            }
+                        }
+
+                        if (bleHrStatus.isScanning) {
+                            OutlinedButton(onClick = onStopBleScan) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Stop Scan")
+                            }
+                        } else {
+                            if (hasSavedStrap) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showDevicePicker = true
+                                        runWithBlePermission { onStartBleScan(true) }
+                                    },
+                                    enabled = !isHrRecording
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.BluetoothSearching, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Change Strap")
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        showDevicePicker = true
+                                        runWithBlePermission { onStartBleScan(true) }
+                                    }
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Scan for HR Straps")
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasSavedStrap) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-connect when app opens",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Passively connects when your strap wakes up; disconnects on app close unless recording.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = state.autoConnectHrStrap,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        runWithBlePermission { onToggleAutoConnectHr(true) }
+                                    } else {
+                                        onToggleAutoConnectHr(false)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (hasSavedStrap && !isHrRecording) {
+                        TextButton(onClick = onForgetHrDevice) {
+                            Text("Forget Saved Strap", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+
+                    if (showDevicePicker || bleHrStatus.isScanning || bleHrStatus.scannedDevices.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (bleHrStatus.isScanning) "Scanning nearby HR straps (0x180D)..." else "Discovered BLE Straps",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            TextButton(
+                                onClick = {
+                                    runWithBlePermission { onStartBleScan(false) }
+                                }
+                            ) {
+                                Text("Show all BLE")
+                            }
+                        }
+
+                        if (bleHrStatus.scannedDevices.isEmpty()) {
+                            Text(
+                                text = if (bleHrStatus.isScanning) {
+                                    "Put on or wet your Garmin HRM electrodes so it wakes up and advertises BLE."
+                                } else {
+                                    "No HR straps found yet. Wake your strap and tap Scan, or tap 'Show all BLE'."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                bleHrStatus.scannedDevices.forEach { dev ->
+                                    val isCurrent = dev.address == state.savedHrDeviceAddress
+                                    Surface(
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                showDevicePicker = false
+                                                onStopBleScan()
+                                                runWithBlePermission {
+                                                    onSelectBleDevice(dev.address, dev.name)
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .background(
+                                                        if (dev.hasHeartRateService) ChartPalette.SeriesRose else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        CircleShape
+                                                    )
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = dev.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = "${dev.address} · ${dev.rssi} dBm",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isCurrent) "Saved" else "Pair",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Heart Rate Zones (Max HR)",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = maxHrInput,
+                            onValueChange = { maxHrInput = it.filter { ch -> ch.isDigit() }.take(3) },
+                            label = { Text("Max HR (bpm)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val parsed = maxHrInput.toIntOrNull()
+                                if (parsed != null) {
+                                    onSaveMaxHr(parsed)
+                                }
+                            }
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Used to calculate 5-zone lifting breakdown (Z1 <60%, Z2 60–70%, Z3 70–80%, Z4 80–90%, Z5 ≥90%).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 5. Sync & Local Cache
             item {
                 SectionCard {
-                    Text("4. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
+                    Text("5. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Last sync: ${Formatters.syncTimestamp(state.lastSyncEpochMs)}",
@@ -382,7 +805,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} rides (${state.cachedStreamCount} streams) · ${state.cachedTemplateCount} exercises",
+                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} rides (${state.cachedStreamCount} streams) · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR recordings",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -406,7 +829,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Clear Cached Training Data", color = MaterialTheme.colorScheme.error)
+                        Text("Clear Cached Cloud Data (keeps BLE HR)", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

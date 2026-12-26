@@ -108,6 +108,44 @@ data class RideDetailData(
     val streamPoints: List<RideStreamPoint>
 )
 
+enum class HrDataSource {
+    NONE,
+    STRAVA,
+    BLE_STRAP
+}
+
+data class HrStreamPoint(
+    val tSec: Int,
+    val bpm: Int
+)
+
+data class HrZoneBreakdown(
+    val zone: Int,       // 1..5
+    val label: String,   // Recovery, Aerobic, Tempo, Threshold, Peak
+    val minBpm: Int,
+    val maxBpm: Int?,
+    val seconds: Int,
+    val percent: Int
+)
+
+data class WorkoutHrDetail(
+    val sessionId: String,
+    val deviceName: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val avgHr: Int,
+    val maxHr: Int,
+    val minHr: Int,
+    val sampleCount: Int,
+    val durationSec: Int,
+    val peakAtSec: Int,
+    val recoveryFloorBpm: Int?,
+    val postPeakDrop1MinBpm: Int?,
+    val maxHrConfigBpm: Int,
+    val zones: List<HrZoneBreakdown>,
+    val points: List<HrStreamPoint>
+)
+
 data class WorkoutLogRow(
     val workoutId: String,
     val startEpochMs: Long,
@@ -118,6 +156,8 @@ data class WorkoutLogRow(
     val volumeLb: Long,
     val avgHr: Int?,
     val maxHr: Int?,
+    val hrSource: HrDataSource = HrDataSource.NONE,
+    val hrDetail: WorkoutHrDetail? = null,
     val topSetsSummary: String,
     val exercises: List<WorkoutExerciseDetail> = emptyList()
 )
@@ -144,6 +184,7 @@ data class DashboardData(
     val rideIntervals: List<RideIntervalSummary> = emptyList(),
     val rideRows: List<RideSummaryRow> = emptyList(),
     val recentWorkouts: List<WorkoutLogRow> = emptyList(),
+    val unmatchedHrSessions: List<WorkoutHrDetail> = emptyList(),
     val latestBodyweightLb: Double? = null,
     val latestBodyweightDate: String? = null
 )

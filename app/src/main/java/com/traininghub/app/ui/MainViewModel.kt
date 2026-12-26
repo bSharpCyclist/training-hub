@@ -5,6 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.ble.BleConnectionManager
+import com.traininghub.app.data.ble.BleHrStatusSnapshot
+import com.traininghub.app.data.ble.BleUuids
+import com.traininghub.app.data.ble.HrRecordingController
+import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.local.CoachMessageEntity
 import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.local.ExerciseTemplateEntity
@@ -42,24 +47,52 @@ class MainViewModel(
     private val credentials: SecureCredentialStore,
     private val syncRepo: TrainingSyncRepository,
     private val coachRepo: GeminiCoachRepository,
-    private val stravaAuth: StravaAuthManager
+    private val stravaAuth: StravaAuthManager,
+    private val bleManager: BleConnectionManager,
+    private val hrRecorder: HrRecordingController
 ) : ViewModel() {
 
     private val _activeThreadId = MutableStateFlow("main_coach_thread")
     val activeThreadId: StateFlow<String> = _activeThreadId.asStateFlow()
 
+    private val _userMaxHrBpm = MutableStateFlow(credentials.userMaxHrBpm)
+    private var userManuallyDisconnectedHr: Boolean = false
+
+    val bleHrStatus: StateFlow<BleHrStatusSnapshot> = bleManager.status
+    val hrRecordingState: StateFlow<HrRecordingState> = hrRecorder.recordingState
+
     val coachThreads: StateFlow<List<CoachThreadEntity>> = dao.observeCoachThreads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    // Reactive Dashboard computed directly from Room cache
-    val dashboardData: StateFlow<DashboardData> = combine(
+    // Reactive Dashboard computed directly from Room cache (including local BLE HR streams)
+    private val hrInputsFlow = combine(
+        dao.observeHrSessions(),
+        _userMaxHrBpm
+    ) { sessions, maxHr -> sessions to maxHr }
+
+    private val baseTrainingFlow = combine(
         dao.observeAllSets(),
         dao.observeBodyMeasurements(),
         dao.observeStravaRides(),
         dao.observeStravaRideStreams(),
         dao.observeStravaLiftHr()
     ) { sets, bw, rides, streams, liftHr ->
-        TrainingAnalyticsEngine.buildDashboard(sets, bw, rides, streams, liftHr)
+        BaseTrainingInputs(sets, bw, rides, streams, liftHr)
+    }
+
+    val dashboardData: StateFlow<DashboardData> = combine(
+        baseTrainingFlow,
+        hrInputsFlow
+    ) { base, (hrSessions, maxHr) ->
+        TrainingAnalyticsEngine.buildDashboard(
+            sets = base.sets,
+            bodyweights = base.bodyweights,
+            rides = base.rides,
+            streams = base.streams,
+            liftHr = base.liftHr,
+            hrSessions = hrSessions,
+            maxHrBpm = maxHr
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardData())
 
     val routineFolders: StateFlow<List<RoutineFolderEntity>> = dao.observeRoutineFolders()
@@ -116,7 +149,7 @@ class MainViewModel(
 
         // Keep Settings cache counts and bike list fresh
         viewModelScope.launch {
-            combine(
+            val cloudCounts = combine(
                 dao.observeWorkouts(),
                 dao.observeStravaRides(),
                 dao.observeStravaRideStreams(),
@@ -124,17 +157,28 @@ class MainViewModel(
                 dao.observeStravaBikes()
             ) { workouts, rides, streams, templates, bikes ->
                 Triple(workouts.size, rides.size, Triple(streams.size, templates.size, bikes))
-            }.collect { (wCount, rCount, rest) ->
+            }
+            combine(cloudCounts, dao.observeHrSessions()) { (wCount, rCount, rest), hrSessions ->
                 val (sCount, tCount, bikes) = rest
+                Triple(Triple(wCount, rCount, sCount), Triple(tCount, hrSessions.count { !it.isInProgress }, bikes), Unit)
+            }.collect { (countsA, countsB, _) ->
+                val (wCount, rCount, sCount) = countsA
+                val (tCount, hrCount, bikes) = countsB
                 _settingsState.update {
                     it.copy(
                         cachedWorkoutCount = wCount,
                         cachedRideCount = rCount,
                         cachedStreamCount = sCount,
                         cachedTemplateCount = tCount,
+                        cachedHrSessionCount = hrCount,
                         bikes = bikes,
                         selectedBikeGearId = credentials.stravaBikeGearId,
                         selectedBikeGearName = credentials.stravaBikeGearName,
+                        savedHrDeviceAddress = credentials.savedHrDeviceAddress,
+                        savedHrDeviceName = credentials.savedHrDeviceName,
+                        savedHrBatteryPercent = credentials.savedHrBatteryPercent,
+                        autoConnectHrStrap = credentials.autoConnectHrStrap,
+                        userMaxHrBpm = credentials.userMaxHrBpm,
                         lastSyncEpochMs = credentials.lastSyncEpochMs,
                         lastSyncSummary = credentials.lastSyncSummary
                     )
@@ -156,6 +200,11 @@ class MainViewModel(
         geminiModel = credentials.geminiModel,
         availableModels = TrainingConfig.FALLBACK_GEMINI_MODELS,
         athleteNotes = credentials.athleteNotes,
+        savedHrDeviceAddress = credentials.savedHrDeviceAddress,
+        savedHrDeviceName = credentials.savedHrDeviceName,
+        savedHrBatteryPercent = credentials.savedHrBatteryPercent,
+        autoConnectHrStrap = credentials.autoConnectHrStrap,
+        userMaxHrBpm = credentials.userMaxHrBpm,
         lastSyncEpochMs = credentials.lastSyncEpochMs,
         lastSyncSummary = credentials.lastSyncSummary,
         statusBanner = banner
@@ -227,10 +276,19 @@ class MainViewModel(
 
     fun prepareWorkoutCoachPrompt(workout: WorkoutLogRow) {
         startNewCoachThread()
+        val hrContext = workout.hrDetail?.let { d ->
+            val floor = d.recoveryFloorBpm?.let { ", recovery floor $it bpm" }.orEmpty()
+            val drop = d.postPeakDrop1MinBpm?.let { ", 1m post-peak drop -$it bpm" }.orEmpty()
+            val zoneStr = d.zones.filter { it.percent > 0 }.joinToString(" ") { "Z${it.zone}:${it.percent}%" }
+            " Heart rate (Garmin BLE 1 Hz): Avg ${d.avgHr} / Peak ${d.maxHr} bpm @ ${Formatters.mmss(d.peakAtSec)}$floor$drop; zones $zoneStr."
+        } ?: workout.avgHr?.let { avg ->
+            " Heart rate: Avg $avg / Max ${workout.maxHr ?: "—"} bpm."
+        }.orEmpty()
+
         _coachPrefill.value =
             "Provide feedback on my ${Formatters.dayWithDow(workout.startEpochMs)} \"${workout.title}\" workout " +
-                "(${workout.minutes} min, ${workout.workingSets} working sets, ${workout.volumeLb} lb volume). " +
-                "What went well and what weights/reps would you change next time?"
+                "(${workout.minutes} min, ${workout.workingSets} working sets, ${workout.volumeLb} lb volume).$hrContext " +
+                "What went well, how did my recovery/intensity look, and what weights/reps would you change next time?"
     }
 
     fun prepareAdjustRoutineCoachPrompt(routine: RoutineEntity, folderTitle: String) {
@@ -467,6 +525,159 @@ class MainViewModel(
         }
     }
 
+    // --- Direct BLE Heart Rate Strap & Recording ---
+
+    fun startBleScan(filterHeartRateOnly: Boolean = true) {
+        val uuid = if (filterHeartRateOnly) BleUuids.HEART_RATE_SERVICE else null
+        bleManager.startScan(uuid)
+    }
+
+    fun stopBleScan() {
+        bleManager.stopScan()
+    }
+
+    fun selectAndSaveHrDevice(address: String, name: String) {
+        val cleanName = name.trim().ifBlank { "Garmin HRM" }
+        userManuallyDisconnectedHr = false
+        credentials.savedHrDeviceAddress = address.trim()
+        credentials.savedHrDeviceName = cleanName
+        credentials.savedHrBatteryPercent = -1
+        _settingsState.update {
+            it.copy(
+                savedHrDeviceAddress = credentials.savedHrDeviceAddress,
+                savedHrDeviceName = credentials.savedHrDeviceName,
+                savedHrBatteryPercent = -1,
+                statusBanner = "Saved $cleanName. Connecting to verify live BPM & battery..."
+            )
+        }
+        bleManager.connectHeartRateDevice(
+            address = credentials.savedHrDeviceAddress,
+            name = cleanName,
+            autoReconnect = credentials.autoConnectHrStrap,
+            preferAutoConnect = false
+        )
+    }
+
+    fun connectSavedHrDevice() {
+        val addr = credentials.savedHrDeviceAddress
+        if (addr.isBlank()) {
+            _settingsState.update { it.copy(statusBanner = "Scan and select a BLE HR strap first.") }
+            return
+        }
+        userManuallyDisconnectedHr = false
+        bleManager.connectHeartRateDevice(
+            address = addr,
+            name = credentials.savedHrDeviceName,
+            autoReconnect = credentials.autoConnectHrStrap,
+            preferAutoConnect = false
+        )
+    }
+
+    fun disconnectHrDevice() {
+        if (hrRecorder.recordingState.value.isRecording) return
+        userManuallyDisconnectedHr = true
+        bleManager.disconnectHeartRate()
+    }
+
+    fun setAutoConnectHrStrap(enabled: Boolean) {
+        credentials.autoConnectHrStrap = enabled
+        _settingsState.update {
+            it.copy(
+                autoConnectHrStrap = enabled,
+                statusBanner = if (enabled) {
+                    "Auto-connect enabled: Training Hub will passively connect to your saved strap when open."
+                } else {
+                    "Auto-connect disabled: tap Connect or Record HR when you want to link your strap."
+                }
+            )
+        }
+        if (enabled) {
+            userManuallyDisconnectedHr = false
+            onAppForegrounded()
+        } else if (!hrRecorder.recordingState.value.isRecording) {
+            bleManager.setAutoReconnect(false)
+        }
+    }
+
+    fun onAppForegrounded() {
+        if (!credentials.autoConnectHrStrap || !credentials.hasSavedHrDevice) return
+        if (userManuallyDisconnectedHr || hrRecorder.recordingState.value.isRecording) return
+        bleManager.connectHeartRateDevice(
+            address = credentials.savedHrDeviceAddress,
+            name = credentials.savedHrDeviceName,
+            autoReconnect = true,
+            preferAutoConnect = true
+        )
+    }
+
+    fun onAppBackgrounded() {
+        // Never interrupt an active foreground HR recording when user switches to Hevy or locks screen
+        if (hrRecorder.recordingState.value.isRecording) return
+        userManuallyDisconnectedHr = false
+        bleManager.disconnectHeartRate()
+    }
+
+    fun forgetSavedHrDevice() {
+        if (hrRecorder.recordingState.value.isRecording) {
+            _settingsState.update { it.copy(statusBanner = "Stop the active HR recording before forgetting the strap.") }
+            return
+        }
+        userManuallyDisconnectedHr = false
+        bleManager.disconnectHeartRate()
+        credentials.clearSavedHrDevice()
+        _settingsState.update {
+            it.copy(
+                savedHrDeviceAddress = "",
+                savedHrDeviceName = "",
+                savedHrBatteryPercent = -1,
+                statusBanner = "Forgot saved BLE HR strap."
+            )
+        }
+    }
+
+    fun saveUserMaxHr(bpm: Int) {
+        credentials.userMaxHrBpm = bpm
+        val clamped = credentials.userMaxHrBpm
+        _userMaxHrBpm.value = clamped
+        _settingsState.update {
+            it.copy(
+                userMaxHrBpm = clamped,
+                statusBanner = "Max HR updated to $clamped bpm. Workout HR zones recalculated."
+            )
+        }
+    }
+
+    fun startHrRecording() {
+        val addr = credentials.savedHrDeviceAddress
+        val name = credentials.savedHrDeviceName.ifBlank { "Garmin HRM" }
+        if (addr.isBlank()) {
+            _syncBanner.value = "Pair your Garmin BLE HR strap in Settings first."
+            return
+        }
+        userManuallyDisconnectedHr = false
+        val started = hrRecorder.startRecording(addr, name)
+        if (started) {
+            _syncBanner.value = null
+        }
+    }
+
+    fun stopHrRecording() {
+        hrRecorder.stopRecordingAndSave { summary ->
+            _syncBanner.value = summary
+        }
+    }
+
+    fun deleteHrSession(sessionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteHrSession(sessionId)
+        }
+    }
+
+    fun reportBlePermissionDenied(message: String) {
+        _syncBanner.value = message
+        _settingsState.update { it.copy(statusBanner = message) }
+    }
+
     fun clearLocalCache() {
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllTrainingCache()
@@ -477,22 +688,40 @@ class MainViewModel(
                 it.copy(
                     lastSyncEpochMs = 0L,
                     lastSyncSummary = "",
-                    statusBanner = "Local cache cleared. Tap Sync Now to re-download."
+                    statusBanner = "Cloud cache cleared (local BLE HR recordings preserved). Tap Sync Now to re-download."
                 )
             }
         }
     }
+
+    private data class BaseTrainingInputs(
+        val sets: List<com.traininghub.app.data.local.WorkoutSetEntity>,
+        val bodyweights: List<com.traininghub.app.data.local.BodyMeasurementEntity>,
+        val rides: List<com.traininghub.app.data.local.StravaRideEntity>,
+        val streams: List<com.traininghub.app.data.local.StravaRideStreamEntity>,
+        val liftHr: List<com.traininghub.app.data.local.StravaLiftHrEntity>
+    )
 
     class Factory(
         private val dao: TrainingDao,
         private val credentials: SecureCredentialStore,
         private val syncRepo: TrainingSyncRepository,
         private val coachRepo: GeminiCoachRepository,
-        private val stravaAuth: StravaAuthManager
+        private val stravaAuth: StravaAuthManager,
+        private val bleManager: BleConnectionManager,
+        private val hrRecorder: HrRecordingController
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(dao, credentials, syncRepo, coachRepo, stravaAuth) as T
+            return MainViewModel(
+                dao = dao,
+                credentials = credentials,
+                syncRepo = syncRepo,
+                coachRepo = coachRepo,
+                stravaAuth = stravaAuth,
+                bleManager = bleManager,
+                hrRecorder = hrRecorder
+            ) as T
         }
     }
 }
