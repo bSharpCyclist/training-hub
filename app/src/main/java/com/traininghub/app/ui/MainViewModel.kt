@@ -56,6 +56,7 @@ class MainViewModel(
     val activeThreadId: StateFlow<String> = _activeThreadId.asStateFlow()
 
     private val _userMaxHrBpm = MutableStateFlow(credentials.userMaxHrBpm)
+    private var userManuallyDisconnectedHr: Boolean = false
 
     val bleHrStatus: StateFlow<BleHrStatusSnapshot> = bleManager.status
     val hrRecordingState: StateFlow<HrRecordingState> = hrRecorder.recordingState
@@ -176,6 +177,7 @@ class MainViewModel(
                         savedHrDeviceAddress = credentials.savedHrDeviceAddress,
                         savedHrDeviceName = credentials.savedHrDeviceName,
                         savedHrBatteryPercent = credentials.savedHrBatteryPercent,
+                        autoConnectHrStrap = credentials.autoConnectHrStrap,
                         userMaxHrBpm = credentials.userMaxHrBpm,
                         lastSyncEpochMs = credentials.lastSyncEpochMs,
                         lastSyncSummary = credentials.lastSyncSummary
@@ -201,6 +203,7 @@ class MainViewModel(
         savedHrDeviceAddress = credentials.savedHrDeviceAddress,
         savedHrDeviceName = credentials.savedHrDeviceName,
         savedHrBatteryPercent = credentials.savedHrBatteryPercent,
+        autoConnectHrStrap = credentials.autoConnectHrStrap,
         userMaxHrBpm = credentials.userMaxHrBpm,
         lastSyncEpochMs = credentials.lastSyncEpochMs,
         lastSyncSummary = credentials.lastSyncSummary,
@@ -535,6 +538,7 @@ class MainViewModel(
 
     fun selectAndSaveHrDevice(address: String, name: String) {
         val cleanName = name.trim().ifBlank { "Garmin HRM" }
+        userManuallyDisconnectedHr = false
         credentials.savedHrDeviceAddress = address.trim()
         credentials.savedHrDeviceName = cleanName
         credentials.savedHrBatteryPercent = -1
@@ -546,7 +550,12 @@ class MainViewModel(
                 statusBanner = "Saved $cleanName. Connecting to verify live BPM & battery..."
             )
         }
-        bleManager.connectHeartRateDevice(credentials.savedHrDeviceAddress, cleanName, autoReconnect = false)
+        bleManager.connectHeartRateDevice(
+            address = credentials.savedHrDeviceAddress,
+            name = cleanName,
+            autoReconnect = credentials.autoConnectHrStrap,
+            preferAutoConnect = false
+        )
     }
 
     fun connectSavedHrDevice() {
@@ -555,11 +564,56 @@ class MainViewModel(
             _settingsState.update { it.copy(statusBanner = "Scan and select a BLE HR strap first.") }
             return
         }
-        bleManager.connectHeartRateDevice(addr, credentials.savedHrDeviceName, autoReconnect = false)
+        userManuallyDisconnectedHr = false
+        bleManager.connectHeartRateDevice(
+            address = addr,
+            name = credentials.savedHrDeviceName,
+            autoReconnect = credentials.autoConnectHrStrap,
+            preferAutoConnect = false
+        )
     }
 
     fun disconnectHrDevice() {
         if (hrRecorder.recordingState.value.isRecording) return
+        userManuallyDisconnectedHr = true
+        bleManager.disconnectHeartRate()
+    }
+
+    fun setAutoConnectHrStrap(enabled: Boolean) {
+        credentials.autoConnectHrStrap = enabled
+        _settingsState.update {
+            it.copy(
+                autoConnectHrStrap = enabled,
+                statusBanner = if (enabled) {
+                    "Auto-connect enabled: Training Hub will passively connect to your saved strap when open."
+                } else {
+                    "Auto-connect disabled: tap Connect or Record HR when you want to link your strap."
+                }
+            )
+        }
+        if (enabled) {
+            userManuallyDisconnectedHr = false
+            onAppForegrounded()
+        } else if (!hrRecorder.recordingState.value.isRecording) {
+            bleManager.setAutoReconnect(false)
+        }
+    }
+
+    fun onAppForegrounded() {
+        if (!credentials.autoConnectHrStrap || !credentials.hasSavedHrDevice) return
+        if (userManuallyDisconnectedHr || hrRecorder.recordingState.value.isRecording) return
+        bleManager.connectHeartRateDevice(
+            address = credentials.savedHrDeviceAddress,
+            name = credentials.savedHrDeviceName,
+            autoReconnect = true,
+            preferAutoConnect = true
+        )
+    }
+
+    fun onAppBackgrounded() {
+        // Never interrupt an active foreground HR recording when user switches to Hevy or locks screen
+        if (hrRecorder.recordingState.value.isRecording) return
+        userManuallyDisconnectedHr = false
         bleManager.disconnectHeartRate()
     }
 
@@ -568,6 +622,7 @@ class MainViewModel(
             _settingsState.update { it.copy(statusBanner = "Stop the active HR recording before forgetting the strap.") }
             return
         }
+        userManuallyDisconnectedHr = false
         bleManager.disconnectHeartRate()
         credentials.clearSavedHrDevice()
         _settingsState.update {
@@ -599,6 +654,7 @@ class MainViewModel(
             _syncBanner.value = "Pair your Garmin BLE HR strap in Settings first."
             return
         }
+        userManuallyDisconnectedHr = false
         val started = hrRecorder.startRecording(addr, name)
         if (started) {
             _syncBanner.value = null

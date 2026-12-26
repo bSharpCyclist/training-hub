@@ -921,6 +921,8 @@ private fun LiveHrRecorderCard(
                     val sub = buildString {
                         if (bleHrStatus.liveBpm != null) {
                             append("${bleHrStatus.liveBpm} bpm live")
+                        } else if (bleHrStatus.connectionState is com.traininghub.app.data.ble.BleConnectionState.Connecting) {
+                            append("Waiting for strap · Ready to record")
                         } else {
                             append("Ready to record 1 Hz lifting HR")
                         }

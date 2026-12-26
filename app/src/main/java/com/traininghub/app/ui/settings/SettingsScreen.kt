@@ -46,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,6 +87,7 @@ data class SettingsUiState(
     val savedHrDeviceAddress: String = "",
     val savedHrDeviceName: String = "",
     val savedHrBatteryPercent: Int = -1,
+    val autoConnectHrStrap: Boolean = true,
     val userMaxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
     val lastSyncEpochMs: Long = 0L,
     val lastSyncSummary: String = "",
@@ -117,6 +119,7 @@ fun SettingsScreen(
     onSelectBleDevice: (address: String, name: String) -> Unit,
     onConnectSavedHr: () -> Unit,
     onDisconnectHr: () -> Unit,
+    onToggleAutoConnectHr: (Boolean) -> Unit,
     onForgetHrDevice: () -> Unit,
     onSaveMaxHr: (Int) -> Unit,
     onBlePermissionDenied: (String) -> Unit,
@@ -611,6 +614,38 @@ fun SettingsScreen(
                                     Text("Scan for HR Straps")
                                 }
                             }
+                        }
+                    }
+
+                    if (hasSavedStrap) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-connect when app opens",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Passively connects when your strap wakes up; disconnects on app close unless recording.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = state.autoConnectHrStrap,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        runWithBlePermission { onToggleAutoConnectHr(true) }
+                                    } else {
+                                        onToggleAutoConnectHr(false)
+                                    }
+                                }
+                            )
                         }
                     }
 

@@ -171,6 +171,10 @@ class SecureCredentialStore(context: Context) {
             )
             .apply()
 
+    var autoConnectHrStrap: Boolean
+        get() = prefs.getBoolean(KEY_BLE_HR_AUTO_CONNECT, true)
+        set(value) = prefs.edit().putBoolean(KEY_BLE_HR_AUTO_CONNECT, value).apply()
+
     val hasSavedHrDevice: Boolean
         get() = savedHrDeviceAddress.isNotBlank()
 
@@ -216,6 +220,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_BLE_HR_ADDRESS = "ble_hr_device_address"
         private const val KEY_BLE_HR_NAME = "ble_hr_device_name"
         private const val KEY_BLE_HR_BATTERY = "ble_hr_last_battery"
+        private const val KEY_BLE_HR_AUTO_CONNECT = "ble_hr_auto_connect"
         private const val KEY_USER_MAX_HR_BPM = "user_max_hr_bpm"
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"
         private const val KEY_LAST_STRAVA_SYNC_SEC = "last_strava_sync_sec"

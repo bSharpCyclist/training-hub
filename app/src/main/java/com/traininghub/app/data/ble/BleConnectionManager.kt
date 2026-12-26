@@ -226,29 +226,38 @@ class BleConnectionManager(
     /**
      * Connects to a BLE Heart Rate Monitor by MAC address, subscribes to `0x2A37`,
      * and reads `0x2A19` battery level.
+     *
+     * @param preferAutoConnect When true (used for passive foreground auto-connect), passes
+     * `autoConnect = true` to `connectGatt` so Android waits in low-power mode until the strap
+     * wakes up without timing out or showing errors if the strap isn't worn yet.
      */
     @SuppressLint("MissingPermission")
     fun connectHeartRateDevice(
         address: String,
         name: String,
-        autoReconnect: Boolean = true
+        autoReconnect: Boolean = true,
+        preferAutoConnect: Boolean = false
     ) {
         if (!BlePermissionsHelper.hasBleConnectPermission(appContext)) {
-            _status.update {
-                it.copy(
-                    connectionState = BleConnectionState.Error("Bluetooth connect permission required"),
-                    lastError = "Grant Bluetooth permission to connect to your HR strap."
-                )
+            if (!preferAutoConnect) {
+                _status.update {
+                    it.copy(
+                        connectionState = BleConnectionState.Error("Bluetooth connect permission required"),
+                        lastError = "Grant Bluetooth permission to connect to your HR strap."
+                    )
+                }
             }
             return
         }
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
-            _status.update {
-                it.copy(
-                    connectionState = BleConnectionState.Error("Bluetooth is off"),
-                    lastError = "Turn on Bluetooth to connect to $name."
-                )
+            if (!preferAutoConnect) {
+                _status.update {
+                    it.copy(
+                        connectionState = BleConnectionState.Error("Bluetooth is off"),
+                        lastError = "Turn on Bluetooth to connect to $name."
+                    )
+                }
             }
             return
         }
@@ -257,11 +266,13 @@ class BleConnectionManager(
         val cleanName = name.trim().ifBlank { "Garmin HRM" }
         val device = runCatching { adapter.getRemoteDevice(cleanAddress) }.getOrNull()
         if (device == null) {
-            _status.update {
-                it.copy(
-                    connectionState = BleConnectionState.Error("Invalid BLE address"),
-                    lastError = "Saved HR strap address is invalid. Please scan again."
-                )
+            if (!preferAutoConnect) {
+                _status.update {
+                    it.copy(
+                        connectionState = BleConnectionState.Error("Invalid BLE address"),
+                        lastError = "Saved HR strap address is invalid. Please scan again."
+                    )
+                }
             }
             return
         }
@@ -294,7 +305,7 @@ class BleConnectionManager(
             )
         }
 
-        openGattConnection(device, useAutoConnect = false)
+        openGattConnection(device, useAutoConnect = preferAutoConnect)
     }
 
     fun setAutoReconnect(enabled: Boolean) {

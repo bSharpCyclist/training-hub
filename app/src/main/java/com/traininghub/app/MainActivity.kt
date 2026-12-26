@@ -107,6 +107,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackgrounded()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -370,6 +380,7 @@ private fun TrainingHubRoot(
                         onSelectBleDevice = { addr, name -> viewModel.selectAndSaveHrDevice(addr, name) },
                         onConnectSavedHr = { viewModel.connectSavedHrDevice() },
                         onDisconnectHr = { viewModel.disconnectHrDevice() },
+                        onToggleAutoConnectHr = { viewModel.setAutoConnectHrStrap(it) },
                         onForgetHrDevice = { viewModel.forgetSavedHrDevice() },
                         onSaveMaxHr = { viewModel.saveUserMaxHr(it) },
                         onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) },
