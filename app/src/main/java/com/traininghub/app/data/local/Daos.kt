@@ -203,6 +203,28 @@ interface TrainingDao {
         deleteCoachThread(threadId)
     }
 
+    // --- Direct BLE Heart Rate Sessions (local user recordings) ---
+    @Query("SELECT * FROM hr_sessions ORDER BY startEpochMs DESC")
+    fun observeHrSessions(): Flow<List<HrSessionEntity>>
+
+    @Query("SELECT * FROM hr_sessions ORDER BY startEpochMs DESC")
+    suspend fun getAllHrSessions(): List<HrSessionEntity>
+
+    @Query("SELECT * FROM hr_sessions WHERE id = :id")
+    suspend fun getHrSession(id: String): HrSessionEntity?
+
+    @Query("SELECT * FROM hr_sessions WHERE isInProgress = 1 ORDER BY startEpochMs DESC")
+    suspend fun getInProgressHrSessions(): List<HrSessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHrSession(session: HrSessionEntity)
+
+    @Query("UPDATE hr_sessions SET linkedWorkoutId = :workoutId WHERE id = :sessionId")
+    suspend fun linkHrSessionToWorkout(sessionId: String, workoutId: String?)
+
+    @Query("DELETE FROM hr_sessions WHERE id = :sessionId")
+    suspend fun deleteHrSession(sessionId: String)
+
     @Transaction
     suspend fun clearAllTrainingCache() {
         clearWorkoutSets()
@@ -215,5 +237,6 @@ interface TrainingDao {
         clearStravaRides()
         clearStravaLiftHr()
         clearStravaBikes()
+        // Note: hr_sessions are local-only BLE recordings and are intentionally preserved.
     }
 }

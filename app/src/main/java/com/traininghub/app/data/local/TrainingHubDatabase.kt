@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StravaLiftHrEntity::class,
         StravaBikeEntity::class,
         CoachThreadEntity::class,
-        CoachMessageEntity::class
+        CoachMessageEntity::class,
+        HrSessionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class TrainingHubDatabase : RoomDatabase() {
@@ -58,13 +59,48 @@ abstract class TrainingHubDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless migration from v2 to v3 adding local 1 Hz BLE heart rate recording storage.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hr_sessions` (
+                        `id` TEXT NOT NULL,
+                        `deviceAddress` TEXT NOT NULL,
+                        `deviceName` TEXT NOT NULL,
+                        `startEpochMs` INTEGER NOT NULL,
+                        `endEpochMs` INTEGER NOT NULL,
+                        `avgHr` INTEGER,
+                        `maxHr` INTEGER,
+                        `minHr` INTEGER,
+                        `sampleCount` INTEGER NOT NULL,
+                        `timeSecJson` TEXT NOT NULL,
+                        `bpmJson` TEXT NOT NULL,
+                        `rrMsJson` TEXT NOT NULL,
+                        `linkedWorkoutId` TEXT,
+                        `isInProgress` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_hr_sessions_startEpochMs` ON `hr_sessions` (`startEpochMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_hr_sessions_linkedWorkoutId` ON `hr_sessions` (`linkedWorkoutId`)"
+                )
+            }
+        }
+
         fun build(context: Context): TrainingHubDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 TrainingHubDatabase::class.java,
                 "training_hub.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build()
     }

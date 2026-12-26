@@ -148,6 +148,40 @@ class SecureCredentialStore(context: Context) {
             ?: TrainingConfig.DEFAULT_ATHLETE_NOTES
         set(value) = prefs.edit().putString(KEY_ATHLETE_NOTES, value).apply()
 
+    // --- BLE Heart Rate Strap ---
+    var savedHrDeviceAddress: String
+        get() = prefs.getString(KEY_BLE_HR_ADDRESS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_BLE_HR_ADDRESS, value.trim()).apply()
+
+    var savedHrDeviceName: String
+        get() = prefs.getString(KEY_BLE_HR_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_BLE_HR_NAME, value.trim()).apply()
+
+    var savedHrBatteryPercent: Int
+        get() = prefs.getInt(KEY_BLE_HR_BATTERY, -1)
+        set(value) = prefs.edit().putInt(KEY_BLE_HR_BATTERY, value).apply()
+
+    var userMaxHrBpm: Int
+        get() = prefs.getInt(KEY_USER_MAX_HR_BPM, TrainingConfig.DEFAULT_MAX_HR_BPM)
+            .coerceIn(TrainingConfig.MIN_CONFIGURABLE_MAX_HR_BPM, TrainingConfig.MAX_CONFIGURABLE_MAX_HR_BPM)
+        set(value) = prefs.edit()
+            .putInt(
+                KEY_USER_MAX_HR_BPM,
+                value.coerceIn(TrainingConfig.MIN_CONFIGURABLE_MAX_HR_BPM, TrainingConfig.MAX_CONFIGURABLE_MAX_HR_BPM)
+            )
+            .apply()
+
+    val hasSavedHrDevice: Boolean
+        get() = savedHrDeviceAddress.isNotBlank()
+
+    fun clearSavedHrDevice() {
+        prefs.edit()
+            .remove(KEY_BLE_HR_ADDRESS)
+            .remove(KEY_BLE_HR_NAME)
+            .remove(KEY_BLE_HR_BATTERY)
+            .apply()
+    }
+
     // --- Sync Metadata ---
     var lastSyncEpochMs: Long
         get() = prefs.getLong(KEY_LAST_SYNC_MS, 0L)
@@ -179,6 +213,10 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_GEMINI_API = "sec_gemini_api"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_ATHLETE_NOTES = "athlete_notes"
+        private const val KEY_BLE_HR_ADDRESS = "ble_hr_device_address"
+        private const val KEY_BLE_HR_NAME = "ble_hr_device_name"
+        private const val KEY_BLE_HR_BATTERY = "ble_hr_last_battery"
+        private const val KEY_USER_MAX_HR_BPM = "user_max_hr_bpm"
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"
         private const val KEY_LAST_STRAVA_SYNC_SEC = "last_strava_sync_sec"
         private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"

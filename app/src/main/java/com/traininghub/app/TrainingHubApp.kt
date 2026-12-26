@@ -1,6 +1,8 @@
 package com.traininghub.app
 
 import android.app.Application
+import com.traininghub.app.data.ble.BleConnectionManager
+import com.traininghub.app.data.ble.HrRecordingController
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingHubDatabase
 import com.traininghub.app.data.remote.NetworkModule
@@ -18,6 +20,10 @@ class TrainingHubApp : Application() {
     lateinit var syncRepository: TrainingSyncRepository
         private set
     lateinit var coachRepository: GeminiCoachRepository
+        private set
+    lateinit var bleConnectionManager: BleConnectionManager
+        private set
+    lateinit var hrRecordingController: HrRecordingController
         private set
 
     override fun onCreate() {
@@ -42,5 +48,14 @@ class TrainingHubApp : Application() {
             credentials = credentials,
             geminiApi = geminiApi
         )
+        bleConnectionManager = BleConnectionManager(
+            context = this,
+            credentials = credentials
+        )
+        hrRecordingController = HrRecordingController(
+            context = this,
+            dao = database.trainingDao(),
+            bleManager = bleConnectionManager
+        ).also { it.recoverDanglingSessions() }
     }
 }

@@ -3,9 +3,10 @@
 Personal native Android app (**Kotlin + Jetpack Compose + Room SQLite**) combining **Hevy Pro**, **Strava**, and **Gemini AI Coach** into a single local-first training hub.
 
 ## Features
-- **Unified Training Dashboard:** 28-day KPIs, barbell Main Lift e1RM chart & Best/Latest table, Monday-start Weekly Sessions & Hevy-exact Total Volume (warm-ups + historical Hevy bodyweight on weighted/assisted bodyweight moves), Air-Bike Intervals (auto-detected sprints + 80/85 rpm reference lines), and Recent Workouts with Strava Avg/Max HR.
+- **Unified Training Dashboard:** 28-day KPIs, barbell Main Lift e1RM chart & Best/Latest table, Monday-start Weekly Sessions & Hevy-exact Total Volume (warm-ups + historical Hevy bodyweight on weighted/assisted bodyweight moves), Air-Bike Intervals (auto-detected sprints + 80/85 rpm reference lines), and Recent Workouts with direct BLE 1 Hz HR curves (taking priority over Strava summary HR).
+- **Direct Garmin / BLE Heart Rate Strap Integration:** Pair any standard GATT `0x180D` heart rate strap (Garmin HRM-Dual, HRM-Pro, HRM-Pro Plus, HRM 200/600), monitor live BPM & battery (`0x180F`), record 1 Hz HR in the background via a foreground service with ongoing live BPM notification (working concurrently alongside Hevy), auto-attach streams to synced Hevy workouts by overlapping timestamps, and inspect scrubbable lifting HR curves + 5-zone time breakdowns.
 - **Per-Ride Sprint-by-Sprint Breakdown:** Tap any ride in the Air-Bike section to inspect the second-by-second power/cadence/HR profile (with shaded sprint windows) and every individual sprint's duration, avg/min RPM, avg/peak Watts, and HR.
-- **Gemini AI Coach:** Grounded directly in your synced Hevy workouts, bodyweight, routines, and Strava air-bike history. Ask for post-workout feedback, sprint analysis, or new/updated routines.
+- **Gemini AI Coach:** Grounded directly in your synced Hevy workouts, bodyweight, routines, Strava air-bike history, and BLE HR recovery/peak/zone data. Ask for post-workout feedback, sprint analysis, or new/updated routines.
 - **Routine Review & Approve Editor:** Inspect and edit every set's weight (in lb), warmup/working type, fixed reps or rep ranges (with automatic Hevy rep-range consistency), rest timer, notes, and folder before approving to create/update directly in Hevy.
 - **Local-First Security:** All API keys and Strava OAuth tokens are encrypted locally via Android Keystore (`AES-256-GCM`). No external server or MCP host required.
 
@@ -17,7 +18,8 @@ Personal native Android app (**Kotlin + Jetpack Compose + Room SQLite**) combini
    - Copy your **Client ID** and **Client Secret** into **Settings → 2. Strava Personal API**, then tap **Connect Strava**.
    - After connecting, the app auto-selects your `REP Strive Airbike` gear (adjustable in Settings).
 3. **Gemini API:** Paste your Google AI Studio Gemini API key into **Settings → 3. Gemini AI Coach**, optionally tap the refresh icon to pick the latest live Gemini model, and save.
-4. Tap **Sync Now** on the Dashboard or Settings.
+4. **Garmin / BLE Heart Rate Strap (Optional):** Wear your HRM strap, open **Settings → 4. Garmin / BLE Heart Rate Strap**, tap **Scan for HR Straps** to pair & save it, optionally set your Max HR for 5-zone calculations, then use one-tap **Record HR** on the Dashboard during workouts.
+5. Tap **Sync Now** on the Dashboard or Settings.
 
 ## Easy Future Tweaks
 - **Add another Main Lift (e.g. Trap Bar Deadlift):** Add one entry to `TrainingConfig.MAIN_LIFTS` in `app/src/main/java/com/traininghub/app/TrainingConfig.kt`.

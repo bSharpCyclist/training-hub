@@ -14,6 +14,22 @@ val signingProps = Properties().apply {
         signingPropsFile.inputStream().use { load(it) }
     }
 }
+val releaseStoreFilePath = signingProps.getProperty("storeFile")
+    ?: System.getenv("RELEASE_STORE_FILE")
+val releaseStoreFile = releaseStoreFilePath?.takeIf { it.isNotBlank() }?.let { p ->
+    file(p).takeIf { it.exists() } ?: rootProject.file(p)
+}
+val releaseStorePassword = signingProps.getProperty("storePassword")
+    ?: System.getenv("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = signingProps.getProperty("keyAlias")
+    ?: System.getenv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = signingProps.getProperty("keyPassword")
+    ?: System.getenv("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.exists() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.traininghub.app"
@@ -23,19 +39,19 @@ android {
         applicationId = "com.traininghub.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
-        if (signingPropsFile.exists()) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(signingProps.getProperty("storeFile"))
-                storePassword = signingProps.getProperty("storePassword")
-                keyAlias = signingProps.getProperty("keyAlias")
-                keyPassword = signingProps.getProperty("keyPassword")
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -47,7 +63,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (signingPropsFile.exists()) {
+            if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

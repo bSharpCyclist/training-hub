@@ -39,6 +39,15 @@ object TrainingConfig {
     const val STRAVA_REDIRECT_URI = "traininghub://traininghub.local/oauth/strava"
     const val STRAVA_HR_MATCH_WINDOW_MS = 120_000L // +/- 2 minutes
 
+    // Direct BLE Heart Rate Strap (Garmin HRM / standard GATT 0x180D)
+    const val DEFAULT_MAX_HR_BPM = 185
+    const val MIN_CONFIGURABLE_MAX_HR_BPM = 120
+    const val MAX_CONFIGURABLE_MAX_HR_BPM = 230
+    const val BLE_SCAN_TIMEOUT_MS = 15_000L
+    const val BLE_HR_WORKOUT_MATCH_BUFFER_MS = 300_000L // +/- 5 minutes around Hevy workout window
+    const val BLE_HR_MAX_SAMPLE_GAP_SEC = 5
+    const val BLE_HR_CHECKPOINT_INTERVAL_MS = 30_000L
+
     // Gemini defaults (user can pick any live model in Settings)
     const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
     val FALLBACK_GEMINI_MODELS = listOf(
