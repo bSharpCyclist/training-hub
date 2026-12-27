@@ -23,7 +23,14 @@ object BleUuids {
 
     // Fitness Machine Service (FTMS — REP Strive Airbike, Issue #5)
     val FTMS_SERVICE: UUID = from16Bit(0x1826)
+    val FTMS_FEATURE: UUID = from16Bit(0x2ACC)
     val FTMS_INDOOR_BIKE_DATA: UUID = from16Bit(0x2AD2)
+    val FTMS_TRAINING_STATUS: UUID = from16Bit(0x2AD3)
+    val FTMS_SUPPORTED_RESISTANCE_RANGE: UUID = from16Bit(0x2AD6)
+    val FTMS_CONTROL_POINT: UUID = from16Bit(0x2AD9)
+
+    // Cycling Power Service (fallback discovery info)
+    val CYCLING_POWER_SERVICE: UUID = from16Bit(0x1818)
 
     // Client Characteristic Configuration Descriptor (CCCD) for notifications/indications
     val CCCD: UUID = from16Bit(0x2902)

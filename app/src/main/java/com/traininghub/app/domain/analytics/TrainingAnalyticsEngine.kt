@@ -6,6 +6,7 @@ import com.traininghub.app.data.local.HealthConnectDailyEntity
 import com.traininghub.app.data.local.HealthConnectExerciseEntity
 import com.traininghub.app.data.local.HealthConnectExportEntity
 import com.traininghub.app.data.local.HrSessionEntity
+import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.StravaLiftHrEntity
 import com.traininghub.app.data.local.StravaRideEntity
 import com.traininghub.app.data.local.StravaRideStreamEntity
@@ -46,7 +47,7 @@ import kotlin.math.roundToLong
 /**
  * Pure-Kotlin analytics engine matching 100% of the Claude Training Dashboard formulas,
  * plus per-ride sprint-by-sprint breakdown, direct BLE 1 Hz heart rate analytics,
- * and Google Health / Health Connect recovery & readiness trends.
+ * direct REP Strive Air-Bike FTMS local rides, and Google Health / Health Connect recovery trends.
  */
 object TrainingAnalyticsEngine {
 
@@ -63,15 +64,54 @@ object TrainingAnalyticsEngine {
         hcDaily: List<HealthConnectDailyEntity> = emptyList(),
         hcExercises: List<HealthConnectExerciseEntity> = emptyList(),
         hcExports: List<HealthConnectExportEntity> = emptyList(),
+        localRides: List<LocalRideEntity> = emptyList(),
         nowEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DashboardData {
         val sortedBw = bodyweights.filter { it.weightLb > 0.0 }.sortedBy { it.date }
         val liftPoints = computeMainLifts(sets)
         val liftSummaries = computeMainLiftSummaries(liftPoints)
-        val weekly = computeWeeklyStats(sets, rides, sortedBw, nowEpochMs, zoneId)
-        val rideMap = rides.associateBy { it.rideId }
-        val rideIntervals = streams.mapNotNull { st ->
+
+        // Merge completed direct BLE air-bike rides with Strava rides (prefer local BLE if within ±5 min)
+        val completedLocalRides = localRides.filter { !it.isInProgress && it.movingTimeSec >= 5 }
+        val localRideMap = completedLocalRides.associateBy { it.rideId }
+        val filteredStravaRides = rides.filter { sr ->
+            completedLocalRides.none { lr -> abs(lr.startEpochMs - sr.startEpochMs) <= 300_000L }
+        }
+        val filteredStravaIds = filteredStravaRides.map { it.rideId }.toSet()
+        val combinedRides: List<StravaRideEntity> = filteredStravaRides + completedLocalRides.map { lr ->
+            StravaRideEntity(
+                rideId = lr.rideId,
+                name = lr.name,
+                gearId = "local_ble_ftms",
+                startLocalIso = lr.startLocalIso,
+                startEpochMs = lr.startEpochMs,
+                movingTimeSec = lr.movingTimeSec,
+                distanceMeters = lr.distanceMeters,
+                avgCadenceRpm = lr.avgCadenceRpm,
+                avgWatts = lr.avgWatts,
+                weightedAvgWatts = null,
+                avgHr = lr.avgHr?.toDouble(),
+                maxHr = lr.maxHr?.toDouble(),
+                sufferScore = null,
+                hasStreams = true
+            )
+        }
+        val combinedStreams: List<StravaRideStreamEntity> =
+            streams.filter { it.rideId in filteredStravaIds } + completedLocalRides.map { lr ->
+                StravaRideStreamEntity(
+                    rideId = lr.rideId,
+                    startLocalIso = lr.startLocalIso,
+                    timeJson = lr.timeJson,
+                    wattsJson = lr.wattsJson,
+                    cadenceJson = lr.cadenceJson,
+                    heartRateJson = lr.heartRateJson
+                )
+            }
+
+        val weekly = computeWeeklyStats(sets, combinedRides, sortedBw, nowEpochMs, zoneId)
+        val rideMap = combinedRides.associateBy { it.rideId }
+        val rideIntervals = combinedStreams.mapNotNull { st ->
             val r = rideMap[st.rideId]
             val startEpoch = r?.startEpochMs ?: parseLocalMs(st.startLocalIso, zoneId)
             detectRideSprints(
@@ -85,8 +125,8 @@ object TrainingAnalyticsEngine {
             )
         }.sortedByDescending { it.startLocalIso }
 
-        val rideRows = buildRideTable(rides, rideIntervals)
-        val kpis = computeKpis(sets, rides, rideIntervals, nowEpochMs)
+        val rideRows = buildRideTable(combinedRides, rideIntervals, localRideMap)
+        val kpis = computeKpis(sets, combinedRides, rideIntervals, nowEpochMs)
         val allWorkouts = computeWorkoutLog(
             sets = sets,
             sortedBodyweights = sortedBw,
@@ -458,7 +498,7 @@ object TrainingAnalyticsEngine {
             name = ride.name,
             startLocalIso = ride.startLocalIso,
             startEpochMs = ride.startEpochMs,
-            movingMinutes = (ride.movingTimeSec / 60.0).roundToInt(),
+            movingMinutes = (ride.movingTimeSec / 60.0).roundToInt().coerceAtLeast(1),
             sprints = interval?.sprintsCount,
             sprintRpm = interval?.sprintRpm,
             minSprintRpm = interval?.minSprintRpm,
@@ -467,7 +507,8 @@ object TrainingAnalyticsEngine {
             avgWatts = ride.avgWatts?.roundToInt(),
             avgHr = ride.avgHr?.roundToInt(),
             maxHr = ride.maxHr?.roundToInt(),
-            hasStreams = stream != null
+            hasStreams = stream != null,
+            distanceMeters = ride.distanceMeters.takeIf { it > 0.0 }
         )
 
         return RideDetailData(
@@ -478,19 +519,58 @@ object TrainingAnalyticsEngine {
         )
     }
 
+    fun buildLocalRideDetail(ride: LocalRideEntity): RideDetailData {
+        val virtualRide = StravaRideEntity(
+            rideId = ride.rideId,
+            name = ride.name,
+            gearId = "local_ble_ftms",
+            startLocalIso = ride.startLocalIso,
+            startEpochMs = ride.startEpochMs,
+            movingTimeSec = ride.movingTimeSec,
+            distanceMeters = ride.distanceMeters,
+            avgCadenceRpm = ride.avgCadenceRpm,
+            avgWatts = ride.avgWatts,
+            weightedAvgWatts = null,
+            avgHr = ride.avgHr?.toDouble(),
+            maxHr = ride.maxHr?.toDouble(),
+            sufferScore = null,
+            hasStreams = true
+        )
+        val virtualStream = StravaRideStreamEntity(
+            rideId = ride.rideId,
+            startLocalIso = ride.startLocalIso,
+            timeJson = ride.timeJson,
+            wattsJson = ride.wattsJson,
+            cadenceJson = ride.cadenceJson,
+            heartRateJson = ride.heartRateJson
+        )
+        val base = buildRideDetail(virtualRide, virtualStream)
+        return base.copy(
+            ride = base.ride.copy(
+                vprLevelSummary = ride.vprLevelSummary,
+                totalCaloriesKcal = ride.totalCaloriesKcal,
+                distanceMeters = ride.distanceMeters.takeIf { it > 0.0 },
+                isLocalBleRide = true,
+                intervalConfigLabel = ride.intervalConfigLabel
+            )
+        )
+    }
+
     fun buildRideTable(
         rides: List<StravaRideEntity>,
-        intervals: List<RideIntervalSummary>
+        intervals: List<RideIntervalSummary>,
+        localRideMap: Map<String, LocalRideEntity> = emptyMap()
     ): List<RideSummaryRow> {
         val byId = intervals.associateBy { it.rideId }
         return rides.map { r ->
             val iv = byId[r.rideId]
+            val local = localRideMap[r.rideId]
             RideSummaryRow(
                 rideId = r.rideId,
                 name = r.name,
                 startLocalIso = r.startLocalIso,
                 startEpochMs = r.startEpochMs,
-                movingMinutes = (r.movingTimeSec / 60.0).roundToInt(),
+                movingMinutes = (r.movingTimeSec / 60.0).roundToInt().coerceAtLeast(1),
                 sprints = iv?.sprintsCount,
                 sprintRpm = iv?.sprintRpm,
                 minSprintRpm = iv?.minSprintRpm,
@@ -499,7 +579,12 @@ object TrainingAnalyticsEngine {
                 avgWatts = r.avgWatts?.roundToInt(),
                 avgHr = r.avgHr?.roundToInt(),
                 maxHr = r.maxHr?.roundToInt(),
-                hasStreams = r.hasStreams || iv != null
+                hasStreams = r.hasStreams || iv != null,
+                vprLevelSummary = local?.vprLevelSummary,
+                totalCaloriesKcal = local?.totalCaloriesKcal,
+                distanceMeters = r.distanceMeters.takeIf { it > 0.0 },
+                isLocalBleRide = local != null,
+                intervalConfigLabel = local?.intervalConfigLabel
             )
         }.sortedByDescending { it.startLocalIso }
     }

@@ -5,6 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.ble.AirBikeIntervalConfig
+import com.traininghub.app.data.ble.AirBikeRecordingController
+import com.traininghub.app.data.ble.AirBikeRecordingState
+import com.traininghub.app.data.ble.BleBikeClient
+import com.traininghub.app.data.ble.BleBikeStatusSnapshot
 import com.traininghub.app.data.ble.BleConnectionManager
 import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BleUuids
@@ -18,6 +23,7 @@ import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.HealthConnectDailyEntity
 import com.traininghub.app.data.local.HealthConnectExerciseEntity
 import com.traininghub.app.data.local.HealthConnectExportEntity
+import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.local.SecureCredentialStore
@@ -56,6 +62,8 @@ class MainViewModel(
     private val stravaAuth: StravaAuthManager,
     private val bleManager: BleConnectionManager,
     private val hrRecorder: HrRecordingController,
+    private val bleBikeClient: BleBikeClient,
+    private val airBikeRecorder: AirBikeRecordingController,
     private val healthConnectRepo: HealthConnectRepository
 ) : ViewModel() {
 
@@ -64,9 +72,12 @@ class MainViewModel(
 
     private val _userMaxHrBpm = MutableStateFlow(credentials.userMaxHrBpm)
     private var userManuallyDisconnectedHr: Boolean = false
+    private var userManuallyDisconnectedBike: Boolean = false
 
     val bleHrStatus: StateFlow<BleHrStatusSnapshot> = bleManager.status
     val hrRecordingState: StateFlow<HrRecordingState> = hrRecorder.recordingState
+    val bleBikeStatus: StateFlow<BleBikeStatusSnapshot> = bleBikeClient.status
+    val airBikeRecordingState: StateFlow<AirBikeRecordingState> = airBikeRecorder.state
     val healthConnectStatus: StateFlow<HealthConnectStatus> = healthConnectRepo.status
 
     private val _isSyncingHealthConnect = MutableStateFlow(false)
@@ -78,11 +89,12 @@ class MainViewModel(
     val coachThreads: StateFlow<List<CoachThreadEntity>> = dao.observeCoachThreads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    // Reactive Dashboard computed directly from Room cache (Hevy, Strava, BLE HR, Health Connect)
+    // Reactive Dashboard computed directly from Room cache (Hevy, Strava, BLE HR, BLE Air-Bike, Health Connect)
     private val hrInputsFlow = combine(
         dao.observeHrSessions(),
+        dao.observeLocalRides(),
         _userMaxHrBpm
-    ) { sessions, maxHr -> sessions to maxHr }
+    ) { sessions, localRides, maxHr -> Triple(sessions, localRides, maxHr) }
 
     private val hcInputsFlow = combine(
         dao.observeHealthConnectDaily(),
@@ -106,7 +118,7 @@ class MainViewModel(
         baseTrainingFlow,
         hrInputsFlow,
         hcInputsFlow
-    ) { base, (hrSessions, maxHr), hc ->
+    ) { base, (hrSessions, localRides, maxHr), hc ->
         TrainingAnalyticsEngine.buildDashboard(
             sets = base.sets,
             bodyweights = base.bodyweights,
@@ -117,7 +129,8 @@ class MainViewModel(
             maxHrBpm = maxHr,
             hcDaily = hc.daily,
             hcExercises = hc.exercises,
-            hcExports = hc.exports
+            hcExports = hc.exports,
+            localRides = localRides
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardData())
 
@@ -191,21 +204,28 @@ class MainViewModel(
             }
             val localCounts = combine(
                 dao.observeHrSessions(),
+                dao.observeLocalRides(),
                 dao.observeHealthConnectDaily(),
                 dao.observeHealthConnectExercises()
-            ) { hrSessions, hcDaily, hcExercises ->
-                Triple(hrSessions.count { !it.isInProgress }, hcDaily.size, hcExercises.size)
+            ) { hrSessions, localRides, hcDaily, hcExercises ->
+                LocalCounts(
+                    hrSessions = hrSessions.count { !it.isInProgress },
+                    localRides = localRides.count { !it.isInProgress },
+                    hcDays = hcDaily.size,
+                    hcExercises = hcExercises.size
+                )
             }
-            combine(cloudCounts, localCounts) { (wCount, rCount, rest), (hrCount, hcDayCount, hcExCount) ->
+            combine(cloudCounts, localCounts) { (wCount, rCount, rest), local ->
                 val (sCount, tCount, bikes) = rest
                 SettingsCountsSnapshot(
                     workouts = wCount,
                     rides = rCount,
                     streams = sCount,
                     templates = tCount,
-                    hrSessions = hrCount,
-                    hcDays = hcDayCount,
-                    hcExercises = hcExCount,
+                    hrSessions = local.hrSessions,
+                    localRides = local.localRides,
+                    hcDays = local.hcDays,
+                    hcExercises = local.hcExercises,
                     bikes = bikes
                 )
             }.collect { counts ->
@@ -216,6 +236,7 @@ class MainViewModel(
                         cachedStreamCount = counts.streams,
                         cachedTemplateCount = counts.templates,
                         cachedHrSessionCount = counts.hrSessions,
+                        cachedLocalRideCount = counts.localRides,
                         cachedHealthConnectDays = counts.hcDays,
                         cachedHealthConnectExercises = counts.hcExercises,
                         bikes = counts.bikes,
@@ -226,6 +247,9 @@ class MainViewModel(
                         savedHrBatteryPercent = credentials.savedHrBatteryPercent,
                         autoConnectHrStrap = credentials.autoConnectHrStrap,
                         userMaxHrBpm = credentials.userMaxHrBpm,
+                        savedBikeDeviceAddress = credentials.savedBikeDeviceAddress,
+                        savedBikeDeviceName = credentials.savedBikeDeviceName,
+                        autoConnectBike = credentials.autoConnectBike,
                         lastSyncEpochMs = credentials.lastSyncEpochMs,
                         lastSyncSummary = credentials.lastSyncSummary
                     )
@@ -252,6 +276,9 @@ class MainViewModel(
         savedHrBatteryPercent = credentials.savedHrBatteryPercent,
         autoConnectHrStrap = credentials.autoConnectHrStrap,
         userMaxHrBpm = credentials.userMaxHrBpm,
+        savedBikeDeviceAddress = credentials.savedBikeDeviceAddress,
+        savedBikeDeviceName = credentials.savedBikeDeviceName,
+        autoConnectBike = credentials.autoConnectBike,
         lastSyncEpochMs = credentials.lastSyncEpochMs,
         lastSyncSummary = credentials.lastSyncSummary,
         statusBanner = banner
@@ -262,6 +289,7 @@ class MainViewModel(
     fun hasAnyApiConfigured(): Boolean =
         credentials.hevyApiKey.isNotBlank() ||
             credentials.isStravaConnected ||
+            credentials.hasSavedBikeDevice ||
             healthConnectRepo.status.value.isConnected
 
     fun syncNow(forceFull: Boolean = false) {
@@ -313,11 +341,29 @@ class MainViewModel(
     fun openRideDetail(rideId: String) {
         viewModelScope.launch {
             val detail = withContext(Dispatchers.IO) {
-                val ride = dao.getStravaRide(rideId) ?: return@withContext null
-                val stream = dao.getStravaRideStream(rideId)
-                TrainingAnalyticsEngine.buildRideDetail(ride, stream)
+                val localRide = dao.getLocalRide(rideId)
+                if (localRide != null) {
+                    TrainingAnalyticsEngine.buildLocalRideDetail(localRide)
+                } else {
+                    val ride = dao.getStravaRide(rideId) ?: return@withContext null
+                    val stream = dao.getStravaRideStream(rideId)
+                    TrainingAnalyticsEngine.buildRideDetail(ride, stream)
+                }
             }
             _activeRideDetail.value = detail
+        }
+    }
+
+    fun deleteLocalRide(rideId: String, onDeleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.deleteLocalRide(rideId)
+            }
+            if (_activeRideDetail.value?.ride?.rideId == rideId) {
+                _activeRideDetail.value = null
+            }
+            _syncBanner.value = "Deleted local Air-Bike ride."
+            onDeleted()
         }
     }
 
@@ -328,8 +374,9 @@ class MainViewModel(
             val hr = if (sp.avgHr != null) ", HR ${sp.avgHr}/${sp.maxHr ?: "-"} bpm" else ""
             "Sprint ${sp.index} (${Formatters.mmss(sp.startSec)}, ${sp.durationSec}s): ${sp.avgRpm} rpm avg (min ${sp.minRpm}), ${sp.avgWatts} W avg (peak ${sp.peakWatts} W)$hr"
         }
+        val vprNote = r.vprLevelSummary?.let { ", VPR level $it" }.orEmpty()
         _coachPrefill.value = buildString {
-            appendLine("Analyze my air-bike ride on ${Formatters.localIsoDayWithDow(r.startLocalIso)} (${r.movingMinutes} min, ${r.sprints ?: 0} sprints, avg ${r.sprintRpm ?: "-"} rpm, avg ${r.sprintWatts ?: "-"} W, HR ${r.avgHr ?: "-"}/${r.maxHr ?: "-"}):")
+            appendLine("Analyze my air-bike ride on ${Formatters.localIsoDayWithDow(r.startLocalIso)} (${r.movingMinutes} min$vprNote, ${r.sprints ?: 0} sprints, avg ${r.sprintRpm ?: "-"} rpm, avg ${r.sprintWatts ?: "-"} W, HR ${r.avgHr ?: "-"}/${r.maxHr ?: "-"}):")
             if (sprintLines.isNotBlank()) {
                 appendLine(sprintLines)
             }
@@ -666,26 +713,41 @@ class MainViewModel(
         viewModelScope.launch {
             healthConnectRepo.refreshStatus()
         }
-        if (!credentials.autoConnectHrStrap || !credentials.hasSavedHrDevice) return
-        if (userManuallyDisconnectedHr || hrRecorder.recordingState.value.isRecording) return
-        bleManager.connectHeartRateDevice(
-            address = credentials.savedHrDeviceAddress,
-            name = credentials.savedHrDeviceName,
-            autoReconnect = true,
-            preferAutoConnect = true
-        )
+        if (credentials.autoConnectHrStrap && credentials.hasSavedHrDevice &&
+            !userManuallyDisconnectedHr && !hrRecorder.recordingState.value.isRecording &&
+            !airBikeRecorder.state.value.isRecording
+        ) {
+            bleManager.connectHeartRateDevice(
+                address = credentials.savedHrDeviceAddress,
+                name = credentials.savedHrDeviceName,
+                autoReconnect = true,
+                preferAutoConnect = true
+            )
+        }
+        if (credentials.autoConnectBike && credentials.hasSavedBikeDevice &&
+            !userManuallyDisconnectedBike && !airBikeRecorder.state.value.isRecording
+        ) {
+            bleBikeClient.connectBike(
+                address = credentials.savedBikeDeviceAddress,
+                name = credentials.savedBikeDeviceName,
+                autoReconnect = true,
+                preferAutoConnect = true
+            )
+        }
     }
 
     fun onAppBackgrounded() {
-        // Never interrupt an active foreground HR recording when user switches to Hevy or locks screen
-        if (hrRecorder.recordingState.value.isRecording) return
+        // Never interrupt an active foreground HR or Air-Bike recording
+        if (hrRecorder.recordingState.value.isRecording || airBikeRecorder.state.value.isRecording) return
         userManuallyDisconnectedHr = false
+        userManuallyDisconnectedBike = false
         bleManager.disconnectHeartRate()
+        bleBikeClient.disconnectBike()
     }
 
     fun forgetSavedHrDevice() {
-        if (hrRecorder.recordingState.value.isRecording) {
-            _settingsState.update { it.copy(statusBanner = "Stop the active HR recording before forgetting the strap.") }
+        if (hrRecorder.recordingState.value.isRecording || airBikeRecorder.state.value.isRecording) {
+            _settingsState.update { it.copy(statusBanner = "Stop the active recording before forgetting the strap.") }
             return
         }
         userManuallyDisconnectedHr = false
@@ -714,6 +776,10 @@ class MainViewModel(
     }
 
     fun startHrRecording() {
+        if (airBikeRecorder.state.value.isRecording) {
+            _syncBanner.value = "Finish the active Air-Bike ride before starting a standalone HR recording."
+            return
+        }
         val addr = credentials.savedHrDeviceAddress
         val name = credentials.savedHrDeviceName.ifBlank { "Garmin HRM" }
         if (addr.isBlank()) {
@@ -750,6 +816,142 @@ class MainViewModel(
     fun deleteHrSession(sessionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             dao.deleteHrSession(sessionId)
+        }
+    }
+
+    // --- Direct BLE REP Strive Air Bike (FTMS 0x1826) & Live Interval Rides ---
+
+    fun startBikeScan(filterFtmsOnly: Boolean = true) {
+        bleBikeClient.startScan(filterFtmsOnly)
+    }
+
+    fun stopBikeScan() {
+        bleBikeClient.stopScan()
+    }
+
+    fun selectAndSaveBikeDevice(address: String, name: String) {
+        val cleanName = name.trim().ifBlank { TrainingConfig.DEFAULT_AIRBIKE_GEAR_NAME }
+        userManuallyDisconnectedBike = false
+        credentials.savedBikeDeviceAddress = address.trim()
+        credentials.savedBikeDeviceName = cleanName
+        _settingsState.update {
+            it.copy(
+                savedBikeDeviceAddress = credentials.savedBikeDeviceAddress,
+                savedBikeDeviceName = credentials.savedBikeDeviceName,
+                statusBanner = "Saved $cleanName. Connecting via FTMS to verify live metrics & VPR resistance..."
+            )
+        }
+        bleBikeClient.connectBike(
+            address = credentials.savedBikeDeviceAddress,
+            name = cleanName,
+            autoReconnect = credentials.autoConnectBike,
+            preferAutoConnect = false
+        )
+    }
+
+    fun connectSavedBikeDevice() {
+        val addr = credentials.savedBikeDeviceAddress
+        if (addr.isBlank()) {
+            _settingsState.update { it.copy(statusBanner = "Scan and select your REP Strive Air Bike first.") }
+            return
+        }
+        userManuallyDisconnectedBike = false
+        bleBikeClient.connectBike(
+            address = addr,
+            name = credentials.savedBikeDeviceName,
+            autoReconnect = credentials.autoConnectBike,
+            preferAutoConnect = false
+        )
+    }
+
+    fun disconnectBikeDevice() {
+        if (airBikeRecorder.state.value.isRecording) return
+        userManuallyDisconnectedBike = true
+        bleBikeClient.disconnectBike()
+    }
+
+    fun setAutoConnectBike(enabled: Boolean) {
+        credentials.autoConnectBike = enabled
+        _settingsState.update {
+            it.copy(
+                autoConnectBike = enabled,
+                statusBanner = if (enabled) {
+                    "Air-Bike auto-connect enabled: passively connects when your Strive console wakes up."
+                } else {
+                    "Air-Bike auto-connect disabled: tap Connect or Start Ride when ready."
+                }
+            )
+        }
+        if (enabled) {
+            userManuallyDisconnectedBike = false
+            onAppForegrounded()
+        } else if (!airBikeRecorder.state.value.isRecording) {
+            bleBikeClient.setAutoReconnect(false)
+        }
+    }
+
+    fun forgetSavedBikeDevice() {
+        if (airBikeRecorder.state.value.isRecording) {
+            _settingsState.update { it.copy(statusBanner = "Finish the active Air-Bike ride before forgetting the bike.") }
+            return
+        }
+        userManuallyDisconnectedBike = false
+        bleBikeClient.disconnectBike()
+        credentials.clearSavedBikeDevice()
+        _settingsState.update {
+            it.copy(
+                savedBikeDeviceAddress = "",
+                savedBikeDeviceName = "",
+                statusBanner = "Forgot saved REP Strive Air Bike."
+            )
+        }
+    }
+
+    fun updateAirBikeConfig(config: AirBikeIntervalConfig) {
+        airBikeRecorder.updateIntervalConfig(config)
+    }
+
+    fun setAirBikeManualVpr(level: Int?) {
+        airBikeRecorder.setManualVprLevel(level)
+    }
+
+    fun startAirBikeRide() {
+        if (hrRecorder.recordingState.value.isRecording) {
+            _syncBanner.value = "Stop your active HR recording before starting an Air-Bike ride."
+            return
+        }
+        val bikeAddr = credentials.savedBikeDeviceAddress
+        val bikeName = credentials.savedBikeDeviceName.ifBlank { TrainingConfig.DEFAULT_AIRBIKE_GEAR_NAME }
+        if (bikeAddr.isBlank()) {
+            _syncBanner.value = "Pair your REP Strive Air Bike in Settings first."
+            return
+        }
+        userManuallyDisconnectedBike = false
+        userManuallyDisconnectedHr = false
+        airBikeRecorder.startRide(
+            bikeAddress = bikeAddr,
+            bikeName = bikeName,
+            hrAddress = credentials.savedHrDeviceAddress,
+            hrName = credentials.savedHrDeviceName
+        )
+        _syncBanner.value = null
+    }
+
+    fun toggleAirBikePause() = airBikeRecorder.togglePause()
+    fun skipAirBikePhase() = airBikeRecorder.skipCurrentPhase()
+    fun addAirBikeInterval() = airBikeRecorder.addOneInterval()
+    fun toggleAirBikeAudioCues() = airBikeRecorder.toggleAudioCues()
+
+    fun finishAirBikeRide(
+        customTitle: String?,
+        discard: Boolean,
+        onSavedRide: (String?) -> Unit
+    ) {
+        airBikeRecorder.stopAndSave(customTitle = customTitle, discard = discard) { savedId, summary ->
+            _syncBanner.value = summary
+            viewModelScope.launch {
+                onSavedRide(savedId)
+            }
         }
     }
 
@@ -860,7 +1062,7 @@ class MainViewModel(
                 it.copy(
                     lastSyncEpochMs = 0L,
                     lastSyncSummary = "",
-                    statusBanner = "Cloud & Health Connect cache cleared (local BLE HR recordings preserved). Tap Sync Now to re-download."
+                    statusBanner = "Cloud & Health Connect cache cleared (local BLE HR & Air-Bike rides preserved). Tap Sync Now to re-download."
                 )
             }
         }
@@ -880,12 +1082,20 @@ class MainViewModel(
         val exports: List<HealthConnectExportEntity>
     )
 
+    private data class LocalCounts(
+        val hrSessions: Int,
+        val localRides: Int,
+        val hcDays: Int,
+        val hcExercises: Int
+    )
+
     private data class SettingsCountsSnapshot(
         val workouts: Int,
         val rides: Int,
         val streams: Int,
         val templates: Int,
         val hrSessions: Int,
+        val localRides: Int,
         val hcDays: Int,
         val hcExercises: Int,
         val bikes: List<com.traininghub.app.data.local.StravaBikeEntity>
@@ -899,6 +1109,8 @@ class MainViewModel(
         private val stravaAuth: StravaAuthManager,
         private val bleManager: BleConnectionManager,
         private val hrRecorder: HrRecordingController,
+        private val bleBikeClient: BleBikeClient,
+        private val airBikeRecorder: AirBikeRecordingController,
         private val healthConnectRepo: HealthConnectRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -911,6 +1123,8 @@ class MainViewModel(
                 stravaAuth = stravaAuth,
                 bleManager = bleManager,
                 hrRecorder = hrRecorder,
+                bleBikeClient = bleBikeClient,
+                airBikeRecorder = airBikeRecorder,
                 healthConnectRepo = healthConnectRepo
             ) as T
         }

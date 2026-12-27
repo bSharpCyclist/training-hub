@@ -24,9 +24,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HrSessionEntity::class,
         HealthConnectDailyEntity::class,
         HealthConnectExerciseEntity::class,
-        HealthConnectExportEntity::class
+        HealthConnectExportEntity::class,
+        LocalRideEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class TrainingHubDatabase : RoomDatabase() {
@@ -164,13 +165,56 @@ abstract class TrainingHubDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless migration from v4 to v5 adding local direct BLE FTMS air-bike ride storage.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_rides` (
+                        `rideId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `deviceAddress` TEXT NOT NULL,
+                        `deviceName` TEXT NOT NULL,
+                        `startLocalIso` TEXT NOT NULL,
+                        `startEpochMs` INTEGER NOT NULL,
+                        `endEpochMs` INTEGER NOT NULL,
+                        `movingTimeSec` INTEGER NOT NULL,
+                        `distanceMeters` REAL NOT NULL,
+                        `totalCaloriesKcal` INTEGER,
+                        `avgCadenceRpm` REAL,
+                        `avgWatts` REAL,
+                        `maxWatts` INTEGER,
+                        `avgHr` INTEGER,
+                        `maxHr` INTEGER,
+                        `hrSource` TEXT NOT NULL,
+                        `vprLevelSummary` TEXT,
+                        `avgVprLevel` REAL,
+                        `intervalConfigLabel` TEXT,
+                        `timeJson` TEXT NOT NULL,
+                        `wattsJson` TEXT NOT NULL,
+                        `cadenceJson` TEXT NOT NULL,
+                        `heartRateJson` TEXT NOT NULL,
+                        `resistanceTenthsJson` TEXT NOT NULL,
+                        `isInProgress` INTEGER NOT NULL,
+                        PRIMARY KEY(`rideId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_local_rides_startEpochMs` ON `local_rides` (`startEpochMs`)"
+                )
+            }
+        }
+
         fun build(context: Context): TrainingHubDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 TrainingHubDatabase::class.java,
                 "training_hub.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration()
                 .build()
     }

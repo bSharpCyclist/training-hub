@@ -90,7 +90,12 @@ data class RideSummaryRow(
     val avgWatts: Int?,
     val avgHr: Int?,
     val maxHr: Int?,
-    val hasStreams: Boolean
+    val hasStreams: Boolean,
+    val vprLevelSummary: String? = null,
+    val totalCaloriesKcal: Int? = null,
+    val distanceMeters: Double? = null,
+    val isLocalBleRide: Boolean = false,
+    val intervalConfigLabel: String? = null
 )
 
 data class RideStreamPoint(

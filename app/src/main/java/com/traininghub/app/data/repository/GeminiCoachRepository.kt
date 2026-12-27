@@ -196,6 +196,7 @@ class GeminiCoachRepository(
         val bodyweights = dao.getAllBodyMeasurements()
         val rides = dao.getAllStravaRides()
         val streams = dao.getAllStravaRideStreams()
+        val localRides = dao.getAllLocalRides()
         val liftHr = dao.getAllStravaLiftHr()
         val hrSessions = dao.getAllHrSessions()
         val hcDaily = dao.getAllHealthConnectDaily()
@@ -212,7 +213,8 @@ class GeminiCoachRepository(
             hrSessions = hrSessions,
             maxHrBpm = maxHrBpm,
             hcDaily = hcDaily,
-            hcExercises = hcExercises
+            hcExercises = hcExercises,
+            localRides = localRides
         )
         val zone = ZoneId.systemDefault()
 
@@ -350,10 +352,12 @@ class GeminiCoachRepository(
             }
 
             if (dashboard.rideRows.isNotEmpty()) {
-                appendLine("## Recent Air-Bike Rides (Strava)")
+                appendLine("## Recent Air-Bike Rides (Direct BLE FTMS & Strava)")
                 dashboard.rideRows.take(6).forEach { r ->
+                    val vprPart = r.vprLevelSummary?.let { ", VPR $it" }.orEmpty()
+                    val src = if (r.isLocalBleRide) " [Direct BLE]" else ""
                     appendLine(
-                        "- ${r.startLocalIso.take(10)} (${r.movingMinutes}m): " +
+                        "- ${r.startLocalIso.take(10)} (${r.movingMinutes}m$vprPart$src): " +
                             "${r.sprints ?: "?"} sprints, avg ${r.sprintRpm ?: "?"} rpm (min ${r.minSprintRpm ?: "?"}), " +
                             "avg ${r.sprintWatts ?: "?"} W (best ${r.bestSprintWatts ?: "?"} W), HR ${r.avgHr ?: "?"}/${r.maxHr ?: "?"}"
                     )

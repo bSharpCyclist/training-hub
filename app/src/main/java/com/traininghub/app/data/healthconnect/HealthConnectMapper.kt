@@ -159,6 +159,7 @@ object HealthConnectMapper {
     fun formatRideNotesForHealthConnect(detail: RideDetailData): String = buildString {
         val r = detail.ride
         append("Training Hub Air-Bike · ${r.movingMinutes} min")
+        r.vprLevelSummary?.let { append(" · VPR $it") }
         if (r.sprints != null && r.sprints > 0) {
             append(" · ${r.sprints} sprints")
             r.sprintRpm?.let { append(" · Avg $it rpm") }
@@ -166,6 +167,11 @@ object HealthConnectMapper {
         }
         r.avgHr?.let { avg ->
             append(" · HR $avg/${r.maxHr ?: "—"} bpm")
+        }
+        r.totalCaloriesKcal?.let { append(" · $it kcal") }
+        r.distanceMeters?.takeIf { it > 0.0 }?.let { distM ->
+            val miles = distM / 1609.344
+            append(" · ${"%.2f".format(miles)} mi")
         }
     }
 

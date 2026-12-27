@@ -186,6 +186,57 @@ class SecureCredentialStore(context: Context) {
             .apply()
     }
 
+    // --- BLE Air Bike (FTMS 0x1826) & Interval Timer Defaults ---
+    var savedBikeDeviceAddress: String
+        get() = prefs.getString(KEY_BLE_BIKE_ADDRESS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_BLE_BIKE_ADDRESS, value.trim()).apply()
+
+    var savedBikeDeviceName: String
+        get() = prefs.getString(KEY_BLE_BIKE_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_BLE_BIKE_NAME, value.trim()).apply()
+
+    var autoConnectBike: Boolean
+        get() = prefs.getBoolean(KEY_BLE_BIKE_AUTO_CONNECT, true)
+        set(value) = prefs.edit().putBoolean(KEY_BLE_BIKE_AUTO_CONNECT, value).apply()
+
+    val hasSavedBikeDevice: Boolean
+        get() = savedBikeDeviceAddress.isNotBlank()
+
+    fun clearSavedBikeDevice() {
+        prefs.edit()
+            .remove(KEY_BLE_BIKE_ADDRESS)
+            .remove(KEY_BLE_BIKE_NAME)
+            .apply()
+    }
+
+    var airBikeRideMode: String
+        get() = prefs.getString(KEY_AIRBIKE_MODE, "INTERVALS") ?: "INTERVALS"
+        set(value) = prefs.edit().putString(KEY_AIRBIKE_MODE, value).apply()
+
+    var airBikeIntervalsCount: Int
+        get() = prefs.getInt(KEY_AIRBIKE_INTERVALS, 8).coerceIn(1, 30)
+        set(value) = prefs.edit().putInt(KEY_AIRBIKE_INTERVALS, value.coerceIn(1, 30)).apply()
+
+    var airBikeSprintSec: Int
+        get() = prefs.getInt(KEY_AIRBIKE_SPRINT_SEC, 20).coerceIn(5, 180)
+        set(value) = prefs.edit().putInt(KEY_AIRBIKE_SPRINT_SEC, value.coerceIn(5, 180)).apply()
+
+    var airBikeEasySec: Int
+        get() = prefs.getInt(KEY_AIRBIKE_EASY_SEC, 60).coerceIn(5, 300)
+        set(value) = prefs.edit().putInt(KEY_AIRBIKE_EASY_SEC, value.coerceIn(5, 300)).apply()
+
+    var airBikeWarmupSec: Int
+        get() = prefs.getInt(KEY_AIRBIKE_WARMUP_SEC, 180).coerceIn(0, 900)
+        set(value) = prefs.edit().putInt(KEY_AIRBIKE_WARMUP_SEC, value.coerceIn(0, 900)).apply()
+
+    var airBikeCooldownSec: Int
+        get() = prefs.getInt(KEY_AIRBIKE_COOLDOWN_SEC, 120).coerceIn(0, 900)
+        set(value) = prefs.edit().putInt(KEY_AIRBIKE_COOLDOWN_SEC, value.coerceIn(0, 900)).apply()
+
+    var airBikeAudioCues: Boolean
+        get() = prefs.getBoolean(KEY_AIRBIKE_AUDIO_CUES, true)
+        set(value) = prefs.edit().putBoolean(KEY_AIRBIKE_AUDIO_CUES, value).apply()
+
     // --- Health Connect ---
     var healthConnectLastSyncMs: Long
         get() = prefs.getLong(KEY_HC_LAST_SYNC_MS, 0L)
@@ -231,6 +282,16 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_BLE_HR_BATTERY = "ble_hr_last_battery"
         private const val KEY_BLE_HR_AUTO_CONNECT = "ble_hr_auto_connect"
         private const val KEY_USER_MAX_HR_BPM = "user_max_hr_bpm"
+        private const val KEY_BLE_BIKE_ADDRESS = "ble_bike_device_address"
+        private const val KEY_BLE_BIKE_NAME = "ble_bike_device_name"
+        private const val KEY_BLE_BIKE_AUTO_CONNECT = "ble_bike_auto_connect"
+        private const val KEY_AIRBIKE_MODE = "airbike_ride_mode"
+        private const val KEY_AIRBIKE_INTERVALS = "airbike_intervals_count"
+        private const val KEY_AIRBIKE_SPRINT_SEC = "airbike_sprint_sec"
+        private const val KEY_AIRBIKE_EASY_SEC = "airbike_easy_sec"
+        private const val KEY_AIRBIKE_WARMUP_SEC = "airbike_warmup_sec"
+        private const val KEY_AIRBIKE_COOLDOWN_SEC = "airbike_cooldown_sec"
+        private const val KEY_AIRBIKE_AUDIO_CUES = "airbike_audio_cues"
         private const val KEY_HC_LAST_SYNC_MS = "hc_last_sync_ms"
         private const val KEY_HC_AUTO_SHARE_BLE = "hc_auto_share_ble"
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"

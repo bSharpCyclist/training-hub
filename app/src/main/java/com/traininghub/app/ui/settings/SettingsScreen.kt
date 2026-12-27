@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -65,9 +67,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.ble.BleBikeStatusSnapshot
 import com.traininghub.app.data.ble.BleConnectionState
 import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BlePermissionsHelper
+import com.traininghub.app.data.ble.FtmsIndoorBikeParser
 import com.traininghub.app.data.healthconnect.HealthConnectAvailability
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.healthconnect.HealthConnectStatus
@@ -94,6 +98,9 @@ data class SettingsUiState(
     val savedHrBatteryPercent: Int = -1,
     val autoConnectHrStrap: Boolean = true,
     val userMaxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
+    val savedBikeDeviceAddress: String = "",
+    val savedBikeDeviceName: String = "",
+    val autoConnectBike: Boolean = true,
     val lastSyncEpochMs: Long = 0L,
     val lastSyncSummary: String = "",
     val cachedWorkoutCount: Int = 0,
@@ -101,6 +108,7 @@ data class SettingsUiState(
     val cachedStreamCount: Int = 0,
     val cachedTemplateCount: Int = 0,
     val cachedHrSessionCount: Int = 0,
+    val cachedLocalRideCount: Int = 0,
     val cachedHealthConnectDays: Int = 0,
     val cachedHealthConnectExercises: Int = 0,
     val statusBanner: String? = null
@@ -113,6 +121,8 @@ fun SettingsScreen(
     bleHrStatus: BleHrStatusSnapshot,
     isHrRecording: Boolean,
     isSyncing: Boolean,
+    bleBikeStatus: BleBikeStatusSnapshot = BleBikeStatusSnapshot(),
+    isAirBikeRecording: Boolean = false,
     healthConnectStatus: HealthConnectStatus = HealthConnectStatus(),
     isSyncingHealthConnect: Boolean = false,
     onSaveHevyKey: (String) -> Unit,
@@ -131,6 +141,13 @@ fun SettingsScreen(
     onToggleAutoConnectHr: (Boolean) -> Unit,
     onForgetHrDevice: () -> Unit,
     onSaveMaxHr: (Int) -> Unit,
+    onStartBikeScan: (filterFtmsOnly: Boolean) -> Unit = {},
+    onStopBikeScan: () -> Unit = {},
+    onSelectBikeDevice: (address: String, name: String) -> Unit = { _, _ -> },
+    onConnectSavedBike: () -> Unit = {},
+    onDisconnectBike: () -> Unit = {},
+    onToggleAutoConnectBike: (Boolean) -> Unit = {},
+    onForgetBikeDevice: () -> Unit = {},
     onBlePermissionDenied: (String) -> Unit,
     onHealthConnectPermissionsResult: (Set<String>) -> Unit = {},
     onSyncHealthConnect: () -> Unit = {},
@@ -157,6 +174,7 @@ fun SettingsScreen(
 
     var maxHrInput by remember(state.userMaxHrBpm) { mutableStateOf(state.userMaxHrBpm.toString()) }
     var showDevicePicker by remember { mutableStateOf(false) }
+    var showBikePicker by remember { mutableStateOf(false) }
     var pendingBleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val blePermissionLauncher = rememberLauncherForActivityResult(
@@ -805,7 +823,335 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Google Health / Android Health Connect
+            // 5. REP Strive Air Bike (BLE FTMS 0x1826)
+            item {
+                val hasSavedBike = state.savedBikeDeviceAddress.isNotBlank()
+                val bikeConnected = bleBikeStatus.connectionState is BleConnectionState.Connected
+                val bikeBusyConnecting = bleBikeStatus.connectionState is BleConnectionState.Connecting ||
+                    bleBikeStatus.connectionState is BleConnectionState.Reconnecting
+                val live = bleBikeStatus.liveData
+
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.DirectionsBike,
+                            contentDescription = null,
+                            tint = if (bikeConnected) ChartPalette.SeriesEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "5. REP Strive Air Bike (FTMS)",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (bikeConnected) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "Connected",
+                                tint = ChartPalette.SeriesEmerald,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Pair your REP Strive Air Bike over Bluetooth FTMS (0x1826 / 0x2AD2) to record live Watts, RPM, VPR resistance level, distance, and calories alongside your Garmin BLE HR strap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (hasSavedBike) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = state.savedBikeDeviceName.ifBlank { TrainingConfig.DEFAULT_AIRBIKE_GEAR_NAME },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${state.savedBikeDeviceAddress} · ${bleBikeStatus.connectionState.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (live != null) {
+                                        Surface(
+                                            color = ChartPalette.SeriesOrange.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(16.dp)
+                                        ) {
+                                            Text(
+                                                text = "${live.instantPowerWatts ?: 0} W · ${live.instantCadenceRpm?.toInt() ?: 0} rpm",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ChartPalette.SeriesOrange,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Live FTMS Diagnostics (verifies exact VPR resistance scaling & flags on hardware!)
+                                if (bikeConnected) {
+                                    Spacer(Modifier.height(8.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "FTMS Diagnostics (${bleBikeStatus.packetCount} packets)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (bleBikeStatus.resistanceRange != null) {
+                                        val rg = bleBikeStatus.resistanceRange
+                                        Text(
+                                            text = "0x2AD6 Range: ${FtmsIndoorBikeParser.formatResistanceValue(rg.minLevel)}–${FtmsIndoorBikeParser.formatResistanceValue(rg.maxLevel)} (step ${rg.increment}; raw ${rg.rawMin}..${rg.rawMax} inc ${rg.rawIncrement})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (live != null) {
+                                        val vprLine = if (live.resistanceLevel != null) {
+                                            "VPR: ${FtmsIndoorBikeParser.formatResistanceValue(live.resistanceLevel)} (raw=${live.resistanceLevelRaw})"
+                                        } else {
+                                            "VPR: not in flags"
+                                        }
+                                        val hrLine = live.heartRateBpm?.let { " · Bike HR $it bpm" }.orEmpty()
+                                        val spdLine = live.instantSpeedKmh?.let { " · ${"%.1f".format(it)} km/h" }.orEmpty()
+                                        val distLine = live.totalDistanceMeters?.let { " · ${it}m" }.orEmpty()
+                                        val calLine = live.totalEnergyKcal?.let { " · ${it} kcal" }.orEmpty()
+                                        Text(
+                                            text = "$vprLine$hrLine$spdLine$distLine$calLine",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Flags: ${FtmsIndoorBikeParser.formatFlagsDiagnostic(live.flags)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "Raw: ${live.rawHex}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Connected — pedal once or move the VPR lever to view live FTMS flags & raw resistance.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!bleBikeStatus.lastError.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = bleBikeStatus.lastError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (hasSavedBike) {
+                            if (bikeConnected || bikeBusyConnecting) {
+                                OutlinedButton(
+                                    onClick = onDisconnectBike,
+                                    enabled = !isAirBikeRecording
+                                ) {
+                                    Text(if (isAirBikeRecording) "Riding..." else "Disconnect")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { runWithBlePermission { onConnectSavedBike() } }
+                                ) {
+                                    Text("Connect")
+                                }
+                            }
+                        }
+
+                        if (bleBikeStatus.isScanning) {
+                            OutlinedButton(onClick = onStopBikeScan) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Stop Scan")
+                            }
+                        } else {
+                            if (hasSavedBike) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showBikePicker = true
+                                        runWithBlePermission { onStartBikeScan(true) }
+                                    },
+                                    enabled = !isAirBikeRecording
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.BluetoothSearching, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Change Bike")
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        showBikePicker = true
+                                        runWithBlePermission { onStartBikeScan(true) }
+                                    }
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Scan for Air Bike")
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasSavedBike) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-connect when app opens",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Passively connects when your Strive console wakes up; disconnects on app close unless riding.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = state.autoConnectBike,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        runWithBlePermission { onToggleAutoConnectBike(true) }
+                                    } else {
+                                        onToggleAutoConnectBike(false)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (hasSavedBike && !isAirBikeRecording) {
+                        TextButton(onClick = onForgetBikeDevice) {
+                            Text("Forget Saved Bike", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+
+                    if (showBikePicker || bleBikeStatus.isScanning || bleBikeStatus.scannedDevices.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (bleBikeStatus.isScanning) "Scanning FTMS bikes (0x1826)..." else "Discovered Bikes",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            TextButton(
+                                onClick = { runWithBlePermission { onStartBikeScan(false) } }
+                            ) {
+                                Text("Show all BLE")
+                            }
+                        }
+
+                        if (bleBikeStatus.scannedDevices.isEmpty()) {
+                            Text(
+                                text = if (bleBikeStatus.isScanning) {
+                                    "Pedal your REP Strive Air Bike briefly to wake the console so it advertises BLE FTMS."
+                                } else {
+                                    "No FTMS bikes found yet. Wake the console and tap Scan, or tap 'Show all BLE'."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                bleBikeStatus.scannedDevices.forEach { dev ->
+                                    val isCurrent = dev.address == state.savedBikeDeviceAddress
+                                    Surface(
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                showBikePicker = false
+                                                onStopBikeScan()
+                                                runWithBlePermission {
+                                                    onSelectBikeDevice(dev.address, dev.name)
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .background(
+                                                        if (dev.hasFtmsService) ChartPalette.SeriesEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        CircleShape
+                                                    )
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = dev.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = "${dev.address} · ${dev.rssi} dBm${if (dev.hasFtmsService) " · FTMS" else ""}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isCurrent) "Saved" else "Pair",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Google Health / Android Health Connect
             item {
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -817,7 +1163,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "5. Google Health / Health Connect",
+                            text = "6. Google Health / Health Connect",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -978,10 +1324,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Sync & Local Cache
+            // 7. Sync & Local Cache
             item {
                 SectionCard {
-                    Text("6. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
+                    Text("7. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Last sync: ${Formatters.syncTimestamp(state.lastSyncEpochMs)}",
@@ -997,7 +1343,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} rides (${state.cachedStreamCount} streams) · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR recordings · ${state.cachedHealthConnectDays} HC days (${state.cachedHealthConnectExercises} activities)",
+                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} Strava rides (${state.cachedStreamCount} streams) · ${state.cachedLocalRideCount} BLE rides · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR recordings · ${state.cachedHealthConnectDays} HC days",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1021,7 +1367,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Clear Cached Cloud Data (keeps BLE HR)", color = MaterialTheme.colorScheme.error)
+                        Text("Clear Cached Cloud Data (keeps BLE HR & Rides)", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

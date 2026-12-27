@@ -1,6 +1,8 @@
 package com.traininghub.app
 
 import android.app.Application
+import com.traininghub.app.data.ble.AirBikeRecordingController
+import com.traininghub.app.data.ble.BleBikeClient
 import com.traininghub.app.data.ble.BleConnectionManager
 import com.traininghub.app.data.ble.HrRecordingController
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
@@ -25,6 +27,10 @@ class TrainingHubApp : Application() {
     lateinit var bleConnectionManager: BleConnectionManager
         private set
     lateinit var hrRecordingController: HrRecordingController
+        private set
+    lateinit var bleBikeClient: BleBikeClient
+        private set
+    lateinit var airBikeRecordingController: AirBikeRecordingController
         private set
     lateinit var healthConnectRepository: HealthConnectRepository
         private set
@@ -60,6 +66,14 @@ class TrainingHubApp : Application() {
             dao = database.trainingDao(),
             bleManager = bleConnectionManager
         ).also { it.recoverDanglingSessions() }
+        bleBikeClient = BleBikeClient(context = this)
+        airBikeRecordingController = AirBikeRecordingController(
+            context = this,
+            dao = database.trainingDao(),
+            credentials = credentials,
+            bikeClient = bleBikeClient,
+            hrManager = bleConnectionManager
+        ).also { it.recoverDanglingRides() }
         healthConnectRepository = HealthConnectRepository(
             context = this,
             dao = database.trainingDao(),
