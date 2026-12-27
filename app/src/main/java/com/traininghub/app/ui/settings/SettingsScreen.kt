@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
@@ -62,10 +63,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.PermissionController
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.ble.BleConnectionState
 import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BlePermissionsHelper
+import com.traininghub.app.data.healthconnect.HealthConnectAvailability
+import com.traininghub.app.data.healthconnect.HealthConnectRepository
+import com.traininghub.app.data.healthconnect.HealthConnectStatus
 import com.traininghub.app.data.local.StravaBikeEntity
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.SectionCard
@@ -96,6 +101,8 @@ data class SettingsUiState(
     val cachedStreamCount: Int = 0,
     val cachedTemplateCount: Int = 0,
     val cachedHrSessionCount: Int = 0,
+    val cachedHealthConnectDays: Int = 0,
+    val cachedHealthConnectExercises: Int = 0,
     val statusBanner: String? = null
 )
 
@@ -106,6 +113,8 @@ fun SettingsScreen(
     bleHrStatus: BleHrStatusSnapshot,
     isHrRecording: Boolean,
     isSyncing: Boolean,
+    healthConnectStatus: HealthConnectStatus = HealthConnectStatus(),
+    isSyncingHealthConnect: Boolean = false,
     onSaveHevyKey: (String) -> Unit,
     onTestHevy: (String) -> Unit,
     onSaveStravaCredentials: (clientId: String, clientSecret: String) -> Unit,
@@ -123,6 +132,10 @@ fun SettingsScreen(
     onForgetHrDevice: () -> Unit,
     onSaveMaxHr: (Int) -> Unit,
     onBlePermissionDenied: (String) -> Unit,
+    onHealthConnectPermissionsResult: (Set<String>) -> Unit = {},
+    onSyncHealthConnect: () -> Unit = {},
+    onToggleHealthConnectAutoShare: (Boolean) -> Unit = {},
+    onOpenHealthConnectSettings: () -> Unit = {},
     onSyncNow: (forceFull: Boolean) -> Unit,
     onClearCache: () -> Unit
 ) {
@@ -157,6 +170,12 @@ fun SettingsScreen(
         } else {
             onBlePermissionDenied("Bluetooth permission is required to scan and connect to your Garmin HR strap.")
         }
+    }
+
+    val healthConnectPermissionLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract()
+    ) { granted ->
+        onHealthConnectPermissionsResult(granted)
     }
 
     fun runWithBlePermission(action: () -> Unit) {
@@ -786,10 +805,183 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Sync & Local Cache
+            // 5. Google Health / Android Health Connect
             item {
                 SectionCard {
-                    Text("5. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.HealthAndSafety,
+                            contentDescription = null,
+                            tint = if (healthConnectStatus.isConnected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "5. Google Health / Health Connect",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (healthConnectStatus.isConnected) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "Connected",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Pull sleep, resting HR, overnight HRV, steps, body composition, and activities from Google Health (Fitbit), and share Training Hub workouts + 1 Hz Garmin HR curves back.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    when (healthConnectStatus.availability) {
+                        HealthConnectAvailability.UNSUPPORTED -> {
+                            Text(
+                                text = "Android Health Connect is not supported on this device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        HealthConnectAvailability.UPDATE_OR_INSTALL_REQUIRED -> {
+                            Text(
+                                text = "Health Connect needs to be installed or updated from Google Play to connect Google Health.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = onOpenHealthConnectSettings) {
+                                Text("Install / Update Health Connect")
+                            }
+                        }
+                        HealthConnectAvailability.AVAILABLE -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = if (healthConnectStatus.isConnected) {
+                                            "Connected · Read ${healthConnectStatus.readPermissionsGrantedCount}/${healthConnectStatus.readPermissionsTotalCount} · Write ${healthConnectStatus.writePermissionsGrantedCount}/${healthConnectStatus.writePermissionsTotalCount}"
+                                        } else {
+                                            "Available on this device · Not yet connected"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (healthConnectStatus.isConnected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (healthConnectStatus.isConnected) {
+                                        Spacer(Modifier.height(3.dp))
+                                        val historyText = if (healthConnectStatus.historyReadGranted) {
+                                            "Full history (>30d) enabled"
+                                        } else {
+                                            "Standard 30-day read window"
+                                        }
+                                        Text(
+                                            text = "Last sync: ${Formatters.syncTimestamp(healthConnectStatus.lastSyncEpochMs)} · $historyText",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "Cached: ${state.cachedHealthConnectDays} recovery days · ${state.cachedHealthConnectExercises} external activities",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        healthConnectPermissionLauncher.launch(HealthConnectRepository.CORE_PERMISSIONS)
+                                    }
+                                ) {
+                                    Text(if (healthConnectStatus.isConnected) "Permissions" else "Connect Health Connect")
+                                }
+                                if (healthConnectStatus.canReadAny) {
+                                    OutlinedButton(
+                                        onClick = onSyncHealthConnect,
+                                        enabled = !isSyncingHealthConnect && !isSyncing
+                                    ) {
+                                        if (isSyncingHealthConnect) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Syncing...")
+                                        } else {
+                                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Sync Now")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (healthConnectStatus.historyReadSupported && !healthConnectStatus.historyReadGranted && healthConnectStatus.canReadAny) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            healthConnectPermissionLauncher.launch(setOf(HealthConnectRepository.PERM_READ_HISTORY))
+                                        }
+                                    ) {
+                                        Text("Enable >30d History")
+                                    }
+                                }
+                                TextButton(onClick = onOpenHealthConnectSettings) {
+                                    Text("Open Health Connect Settings")
+                                }
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Auto-share standalone BLE HR recordings",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Keep off while Hevy also syncs workouts to avoid duplicates. You can always share any workout or ride with one tap on the Dashboard.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = healthConnectStatus.autoShareBleWorkouts,
+                                    onCheckedChange = onToggleHealthConnectAutoShare
+                                )
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Tip: In Google Health → Profile/Settings → Connections → Health Connect, make sure both Read and Write are enabled so recovery metrics flow in and shared workouts appear in Google Health.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 6. Sync & Local Cache
+            item {
+                SectionCard {
+                    Text("6. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Last sync: ${Formatters.syncTimestamp(state.lastSyncEpochMs)}",
@@ -805,7 +997,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} rides (${state.cachedStreamCount} streams) · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR recordings",
+                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} rides (${state.cachedStreamCount} streams) · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR recordings · ${state.cachedHealthConnectDays} HC days (${state.cachedHealthConnectExercises} activities)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

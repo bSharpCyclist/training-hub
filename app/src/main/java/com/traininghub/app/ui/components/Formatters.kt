@@ -49,6 +49,13 @@ object Formatters {
 
     fun mmss(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
 
+    fun hoursMinutes(totalMinutes: Int?): String {
+        if (totalMinutes == null || totalMinutes <= 0) return "—"
+        val h = totalMinutes / 60
+        val m = totalMinutes % 60
+        return if (h > 0) "${h}h ${m}m" else "${m}m"
+    }
+
     fun weightLb(lb: Double?): String {
         if (lb == null || lb <= 0.0) return "BW"
         val rounded = (lb * 2.0).roundToInt() / 2.0

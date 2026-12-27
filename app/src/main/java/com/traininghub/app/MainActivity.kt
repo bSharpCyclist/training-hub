@@ -82,7 +82,8 @@ class MainActivity : ComponentActivity() {
             coachRepo = app.coachRepository,
             stravaAuth = app.stravaAuth,
             bleManager = app.bleConnectionManager,
-            hrRecorder = app.hrRecordingController
+            hrRecorder = app.hrRecordingController,
+            healthConnectRepo = app.healthConnectRepository
         )
     }
 
@@ -100,6 +101,18 @@ class MainActivity : ComponentActivity() {
                             CustomTabsIntent.Builder().build().launchUrl(this, uri)
                         }.onFailure {
                             startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }
+                    },
+                    onOpenHealthConnectSettings = {
+                        val app = application as TrainingHubApp
+                        runCatching {
+                            startActivity(app.healthConnectRepository.buildHealthConnectSettingsIntent())
+                        }.onFailure {
+                            val playStore = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("market://details?id=com.google.android.apps.healthdata")
+                            )
+                            runCatching { startActivity(playStore) }
                         }
                     }
                 )
@@ -134,7 +147,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TrainingHubRoot(
     viewModel: MainViewModel,
-    onLaunchStravaOAuth: (Uri) -> Unit
+    onLaunchStravaOAuth: (Uri) -> Unit,
+    onOpenHealthConnectSettings: () -> Unit
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -147,6 +161,9 @@ private fun TrainingHubRoot(
     val settingsState by viewModel.settingsState.collectAsState()
     val bleHrStatus by viewModel.bleHrStatus.collectAsState()
     val hrRecordingState by viewModel.hrRecordingState.collectAsState()
+    val healthConnectStatus by viewModel.healthConnectStatus.collectAsState()
+    val isSyncingHealthConnect by viewModel.isSyncingHealthConnect.collectAsState()
+    val sharingHealthConnectKey by viewModel.sharingHealthConnectKey.collectAsState()
     val coachThreads by viewModel.coachThreads.collectAsState()
     val activeThreadId by viewModel.activeThreadId.collectAsState()
     val coachMessages by viewModel.coachMessages.collectAsState()
@@ -261,6 +278,7 @@ private fun TrainingHubRoot(
                         userMaxHrBpm = settingsState.userMaxHrBpm,
                         bleHrStatus = bleHrStatus,
                         hrRecordingState = hrRecordingState,
+                        sharingHealthConnectKey = sharingHealthConnectKey,
                         onStartHrRecording = { viewModel.startHrRecording() },
                         onStopHrRecording = { viewModel.stopHrRecording() },
                         onDeleteHrSession = { viewModel.deleteHrSession(it) },
@@ -274,18 +292,30 @@ private fun TrainingHubRoot(
                         onAskCoachWorkout = { workout ->
                             viewModel.prepareWorkoutCoachPrompt(workout)
                             navigateToTab(MainTab.Coach)
+                        },
+                        onShareWorkoutToHealthConnect = { workout ->
+                            viewModel.shareWorkoutToHealthConnect(workout)
+                        },
+                        onShareHrSessionToHealthConnect = { hrSession ->
+                            viewModel.shareStandaloneHrToHealthConnect(hrSession)
                         }
                     )
                 }
 
                 composable(ROUTE_RIDE_DETAIL) {
+                    val rideId = activeRideDetail?.ride?.rideId
                     RideDetailScreen(
                         detail = activeRideDetail,
+                        isSharedToHealthConnect = rideId != null && rideId in dashboardData.sharedToHealthConnectRideIds,
+                        isSharingToHealthConnect = rideId != null && sharingHealthConnectKey == "ride_$rideId",
                         onBack = { navController.popBackStack() },
                         onAnalyzeInCoach = { detail ->
                             viewModel.prepareRideCoachPrompt(detail)
                             navController.popBackStack()
                             navigateToTab(MainTab.Coach)
+                        },
+                        onShareToHealthConnect = { detail ->
+                            viewModel.shareRideToHealthConnect(detail)
                         }
                     )
                 }
@@ -362,6 +392,8 @@ private fun TrainingHubRoot(
                         bleHrStatus = bleHrStatus,
                         isHrRecording = hrRecordingState.isRecording,
                         isSyncing = isSyncing,
+                        healthConnectStatus = healthConnectStatus,
+                        isSyncingHealthConnect = isSyncingHealthConnect,
                         onSaveHevyKey = { viewModel.saveHevyKey(it) },
                         onTestHevy = { viewModel.testHevyKey(it) },
                         onSaveStravaCredentials = { id, sec -> viewModel.saveStravaCredentials(id, sec) },
@@ -384,6 +416,10 @@ private fun TrainingHubRoot(
                         onForgetHrDevice = { viewModel.forgetSavedHrDevice() },
                         onSaveMaxHr = { viewModel.saveUserMaxHr(it) },
                         onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) },
+                        onHealthConnectPermissionsResult = { granted -> viewModel.onHealthConnectPermissionsResult(granted) },
+                        onSyncHealthConnect = { viewModel.syncHealthConnect(forceFull = false) },
+                        onToggleHealthConnectAutoShare = { enabled -> viewModel.setHealthConnectAutoShare(enabled) },
+                        onOpenHealthConnectSettings = onOpenHealthConnectSettings,
                         onSyncNow = { force -> viewModel.syncNow(forceFull = force) },
                         onClearCache = { viewModel.clearLocalCache() }
                     )

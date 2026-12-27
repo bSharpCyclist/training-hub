@@ -21,9 +21,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StravaBikeEntity::class,
         CoachThreadEntity::class,
         CoachMessageEntity::class,
-        HrSessionEntity::class
+        HrSessionEntity::class,
+        HealthConnectDailyEntity::class,
+        HealthConnectExerciseEntity::class,
+        HealthConnectExportEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class TrainingHubDatabase : RoomDatabase() {
@@ -94,13 +97,80 @@ abstract class TrainingHubDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless migration from v3 to v4 adding Health Connect recovery, external exercise,
+         * and workout export tracking tables.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hc_daily_metrics` (
+                        `date` TEXT NOT NULL,
+                        `sleepDurationMin` INTEGER,
+                        `deepSleepMin` INTEGER,
+                        `remSleepMin` INTEGER,
+                        `lightSleepMin` INTEGER,
+                        `awakeSleepMin` INTEGER,
+                        `restingHrBpm` INTEGER,
+                        `hrvRmssdMs` REAL,
+                        `steps` INTEGER,
+                        `activeCaloriesKcal` INTEGER,
+                        `totalCaloriesKcal` INTEGER,
+                        `weightKg` REAL,
+                        `weightLb` REAL,
+                        `bodyFatPercent` REAL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`date`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hc_exercises` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `exerciseType` INTEGER NOT NULL,
+                        `exerciseTypeLabel` TEXT NOT NULL,
+                        `startEpochMs` INTEGER NOT NULL,
+                        `endEpochMs` INTEGER NOT NULL,
+                        `durationMin` INTEGER NOT NULL,
+                        `avgHr` INTEGER,
+                        `maxHr` INTEGER,
+                        `activeCaloriesKcal` INTEGER,
+                        `distanceMeters` REAL,
+                        `sourcePackage` TEXT NOT NULL,
+                        `notes` TEXT,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_hc_exercises_startEpochMs` ON `hc_exercises` (`startEpochMs`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hc_exports` (
+                        `clientRecordId` TEXT NOT NULL,
+                        `sourceKind` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `exportedAtMs` INTEGER NOT NULL,
+                        `hcRecordId` TEXT,
+                        `hrSampleCount` INTEGER NOT NULL,
+                        PRIMARY KEY(`clientRecordId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): TrainingHubDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 TrainingHubDatabase::class.java,
                 "training_hub.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

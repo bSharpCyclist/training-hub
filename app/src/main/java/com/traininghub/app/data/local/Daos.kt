@@ -225,6 +225,40 @@ interface TrainingDao {
     @Query("DELETE FROM hr_sessions WHERE id = :sessionId")
     suspend fun deleteHrSession(sessionId: String)
 
+    // --- Android Health Connect (Google Health / Fitbit local cache & export log) ---
+    @Query("SELECT * FROM hc_daily_metrics ORDER BY date DESC")
+    fun observeHealthConnectDaily(): Flow<List<HealthConnectDailyEntity>>
+
+    @Query("SELECT * FROM hc_daily_metrics ORDER BY date DESC")
+    suspend fun getAllHealthConnectDaily(): List<HealthConnectDailyEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHealthConnectDaily(items: List<HealthConnectDailyEntity>)
+
+    @Query("DELETE FROM hc_daily_metrics")
+    suspend fun clearHealthConnectDaily()
+
+    @Query("SELECT * FROM hc_exercises ORDER BY startEpochMs DESC")
+    fun observeHealthConnectExercises(): Flow<List<HealthConnectExerciseEntity>>
+
+    @Query("SELECT * FROM hc_exercises ORDER BY startEpochMs DESC")
+    suspend fun getAllHealthConnectExercises(): List<HealthConnectExerciseEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHealthConnectExercises(items: List<HealthConnectExerciseEntity>)
+
+    @Query("DELETE FROM hc_exercises")
+    suspend fun clearHealthConnectExercises()
+
+    @Query("SELECT * FROM hc_exports ORDER BY exportedAtMs DESC")
+    fun observeHealthConnectExports(): Flow<List<HealthConnectExportEntity>>
+
+    @Query("SELECT * FROM hc_exports ORDER BY exportedAtMs DESC")
+    suspend fun getAllHealthConnectExports(): List<HealthConnectExportEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHealthConnectExport(item: HealthConnectExportEntity)
+
     @Transaction
     suspend fun clearAllTrainingCache() {
         clearWorkoutSets()
@@ -237,6 +271,8 @@ interface TrainingDao {
         clearStravaRides()
         clearStravaLiftHr()
         clearStravaBikes()
-        // Note: hr_sessions are local-only BLE recordings and are intentionally preserved.
+        clearHealthConnectDaily()
+        clearHealthConnectExercises()
+        // Note: hr_sessions and hc_exports are local-only user data and are intentionally preserved.
     }
 }

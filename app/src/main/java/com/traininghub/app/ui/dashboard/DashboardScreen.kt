@@ -28,12 +28,15 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
@@ -69,6 +72,7 @@ import com.traininghub.app.data.ble.BlePermissionsHelper
 import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
+import com.traininghub.app.domain.model.HealthConnectRecoverySummary
 import com.traininghub.app.domain.model.HrDataSource
 import com.traininghub.app.domain.model.MainLiftSummary
 import com.traininghub.app.domain.model.RideSummaryRow
@@ -99,6 +103,7 @@ fun DashboardScreen(
     userMaxHrBpm: Int,
     bleHrStatus: BleHrStatusSnapshot,
     hrRecordingState: HrRecordingState,
+    sharingHealthConnectKey: String? = null,
     onStartHrRecording: () -> Unit,
     onStopHrRecording: () -> Unit,
     onDeleteHrSession: (String) -> Unit,
@@ -106,7 +111,9 @@ fun DashboardScreen(
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onRideClick: (String) -> Unit,
-    onAskCoachWorkout: (WorkoutLogRow) -> Unit
+    onAskCoachWorkout: (WorkoutLogRow) -> Unit,
+    onShareWorkoutToHealthConnect: (WorkoutLogRow) -> Unit = {},
+    onShareHrSessionToHealthConnect: (WorkoutHrDetail) -> Unit = {}
 ) {
     val context = LocalContext.current
     val recordingPermissionLauncher = rememberLauncherForActivityResult(
@@ -133,7 +140,7 @@ fun DashboardScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TrainingHubTopBar(
             title = "Training Dashboard",
-            subtitle = if (isSyncing) "Syncing Hevy & Strava..." else Formatters.syncTimestamp(lastSyncEpochMs),
+            subtitle = if (isSyncing) "Syncing Hevy, Strava & Health..." else Formatters.syncTimestamp(lastSyncEpochMs),
             actions = {
                 if (isSyncing) {
                     CircularProgressIndicator(
@@ -197,6 +204,13 @@ fun DashboardScreen(
                 SummaryLedeAndKpis(data = data)
             }
 
+            // 1b. Google Health / Health Connect Recovery & Daily Activity
+            if (data.healthConnect.hasAnyData) {
+                item {
+                    HealthConnectRecoverySection(summary = data.healthConnect)
+                }
+            }
+
             // 2. Main Lift Progress
             item {
                 MainLiftProgressSection(data = data)
@@ -231,6 +245,9 @@ fun DashboardScreen(
                 items(data.unmatchedHrSessions, key = { it.sessionId }) { session ->
                     UnmatchedHrSessionCard(
                         detail = session,
+                        isSharedToHealthConnect = session.sessionId in data.sharedToHealthConnectHrSessionIds,
+                        isSharingToHealthConnect = sharingHealthConnectKey == "hr_${session.sessionId}",
+                        onShareToHealthConnect = { onShareHrSessionToHealthConnect(session) },
                         onDelete = { onDeleteHrSession(session.sessionId) }
                     )
                 }
@@ -245,7 +262,7 @@ fun DashboardScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Your 20 most recent Hevy sessions. Direct BLE HR strap streams take priority over Strava summary HR; tap any workout for sets & HR curve.",
+                        text = "Your 20 most recent Hevy sessions. Direct BLE HR strap streams take priority over Strava summary HR; tap any workout for sets, HR curve, or sharing to Google Health.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -266,6 +283,9 @@ fun DashboardScreen(
                 items(data.recentWorkouts, key = { it.workoutId }) { workout ->
                     WorkoutLogCard(
                         workout = workout,
+                        isSharedToHealthConnect = workout.workoutId in data.sharedToHealthConnectWorkoutIds,
+                        isSharingToHealthConnect = sharingHealthConnectKey == "workout_${workout.workoutId}",
+                        onShareToHealthConnect = { onShareWorkoutToHealthConnect(workout) },
                         onAskCoach = { onAskCoachWorkout(workout) }
                     )
                 }
@@ -982,6 +1002,9 @@ private fun LiveHrRecorderCard(
 @Composable
 private fun UnmatchedHrSessionCard(
     detail: WorkoutHrDetail,
+    isSharedToHealthConnect: Boolean = false,
+    isSharingToHealthConnect: Boolean = false,
+    onShareToHealthConnect: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1028,11 +1051,34 @@ private fun UnmatchedHrSessionCard(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(Modifier.height(10.dp))
                     WorkoutHrZonesSection(detail = detail)
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        OutlinedButton(
+                            onClick = onShareToHealthConnect,
+                            enabled = !isSharingToHealthConnect
+                        ) {
+                            if (isSharingToHealthConnect) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sharing...")
+                            } else {
+                                Icon(
+                                    imageVector = if (isSharedToHealthConnect) Icons.Default.CheckCircle else Icons.Default.Share,
+                                    contentDescription = null,
+                                    tint = if (isSharedToHealthConnect) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isSharedToHealthConnect) "Shared ✓" else "Share to Health")
+                            }
+                        }
                         TextButton(onClick = onDelete) {
                             Icon(
                                 Icons.Default.DeleteOutline,
@@ -1041,7 +1087,7 @@ private fun UnmatchedHrSessionCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("Delete Recording", color = MaterialTheme.colorScheme.error)
+                            Text("Delete", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -1053,6 +1099,9 @@ private fun UnmatchedHrSessionCard(
 @Composable
 private fun WorkoutLogCard(
     workout: WorkoutLogRow,
+    isSharedToHealthConnect: Boolean = false,
+    isSharingToHealthConnect: Boolean = false,
+    onShareToHealthConnect: () -> Unit = {},
     onAskCoach: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1068,12 +1117,24 @@ private fun WorkoutLogCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = workout.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = workout.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isSharedToHealthConnect) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Shared to Google Health",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = "${Formatters.dayWithDow(workout.startEpochMs)} · ${workout.minutes} min · ${workout.workingSets} working sets",
                         style = MaterialTheme.typography.bodySmall,
@@ -1151,6 +1212,36 @@ private fun WorkoutLogCard(
                         }
                         Spacer(Modifier.height(6.dp))
                     }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = onShareToHealthConnect,
+                        enabled = !isSharingToHealthConnect,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSharingToHealthConnect) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sharing to Google Health...")
+                        } else {
+                            Icon(
+                                imageVector = if (isSharedToHealthConnect) Icons.Default.CheckCircle else Icons.Default.Share,
+                                contentDescription = null,
+                                tint = if (isSharedToHealthConnect) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (isSharedToHealthConnect) {
+                                    "Shared to Google Health ✓ (Tap to update)"
+                                } else {
+                                    "Share to Google Health"
+                                }
+                            )
+                        }
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = onAskCoach) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1160,6 +1251,203 @@ private fun WorkoutLogCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HealthConnectRecoverySection(summary: HealthConnectRecoverySummary) {
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.HealthAndSafety,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Recovery & daily activity", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Synced via Android Health Connect (Google Health)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val sleepSub = buildString {
+                val stages = listOfNotNull(
+                    summary.latestSleepDeepMin?.let { "Deep ${Formatters.hoursMinutes(it)}" },
+                    summary.latestSleepRemMin?.let { "REM ${Formatters.hoursMinutes(it)}" }
+                )
+                if (stages.isNotEmpty()) append(stages.joinToString(" · "))
+                summary.avg7dSleepMin?.let {
+                    if (isNotEmpty()) append("\n")
+                    append("7d avg ${Formatters.hoursMinutes(it)}")
+                }
+                if (isEmpty() && summary.latestSleepDate != null) append(summary.latestSleepDate)
+            }.ifBlank { "No sleep data" }
+
+            RecoveryMetricTile(
+                label = "Sleep${summary.latestSleepDate?.let { " · ${it.takeLast(5)}" }.orEmpty()}",
+                value = Formatters.hoursMinutes(summary.latestSleepMin),
+                sub = sleepSub,
+                modifier = Modifier.weight(1f)
+            )
+
+            val rhrSub = buildString {
+                summary.avg7dRestingHrBpm?.let { append("7d avg $it bpm") }
+                if (isEmpty() && summary.latestRestingHrDate != null) append(summary.latestRestingHrDate)
+            }.ifBlank { "No resting HR" }
+
+            RecoveryMetricTile(
+                label = "Resting HR${summary.latestRestingHrDate?.let { " · ${it.takeLast(5)}" }.orEmpty()}",
+                value = summary.latestRestingHrBpm?.let { "$it bpm" } ?: "—",
+                sub = rhrSub,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val hrvSub = when {
+                summary.avg7dHrvMs != null -> "RMSSD · 7d avg ${summary.avg7dHrvMs.roundToInt()} ms"
+                summary.latestHrvMs != null -> "Overnight RMSSD"
+                else -> "No HRV data"
+            }
+
+            RecoveryMetricTile(
+                label = "Overnight HRV${summary.latestHrvDate?.let { " · ${it.takeLast(5)}" }.orEmpty()}",
+                value = summary.latestHrvMs?.let { "${it.roundToInt()} ms" } ?: "—",
+                sub = hrvSub,
+                modifier = Modifier.weight(1f)
+            )
+
+            val stepsSub = buildString {
+                summary.latestActiveCaloriesKcal?.let { append("$it active kcal") }
+                summary.avg7dSteps?.let {
+                    if (isNotEmpty()) append("\n")
+                    append("7d avg ${Formatters.commaLong(it)}")
+                }
+            }.ifBlank { "No step data" }
+
+            RecoveryMetricTile(
+                label = "Steps${summary.latestStepsDate?.let { " · ${it.takeLast(5)}" }.orEmpty()}",
+                value = summary.latestSteps?.let { Formatters.commaLong(it) } ?: "—",
+                sub = stepsSub,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        val bodyCompParts = listOfNotNull(
+            summary.latestWeightLb?.let { "${"%.1f".format(it)} lb" },
+            summary.latestBodyFatPercent?.let { "${"%.1f".format(it)}% body fat" }
+        )
+        if (bodyCompParts.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Body comp (Health Connect): ${bodyCompParts.joinToString(" · ")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (summary.recentExternalExercises.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Recent Health Connect activities",
+                style = MaterialTheme.typography.titleSmall
+            )
+            Spacer(Modifier.height(6.dp))
+            summary.recentExternalExercises.take(5).forEachIndexed { idx, ex ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ex.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val meta = buildList {
+                            add(Formatters.dayWithDow(ex.startEpochMs))
+                            add("${ex.durationMin} min")
+                            ex.activeCaloriesKcal?.let { add("$it kcal") }
+                            add(ex.sourceLabel)
+                        }.joinToString(" · ")
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (ex.avgHr != null) {
+                        Text(
+                            text = "HR ${ex.avgHr}/${ex.maxHr ?: "—"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ChartPalette.SeriesRose
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecoveryMetricTile(
+    label: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

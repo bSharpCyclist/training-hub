@@ -176,6 +176,54 @@ data class WorkoutSetDetail(
     val durationSeconds: Int?
 )
 
+data class HealthConnectExerciseRow(
+    val id: String,
+    val title: String,
+    val typeLabel: String,
+    val startEpochMs: Long,
+    val durationMin: Int,
+    val avgHr: Int?,
+    val maxHr: Int?,
+    val activeCaloriesKcal: Int?,
+    val sourceLabel: String
+)
+
+data class HealthConnectDayRow(
+    val date: String,
+    val sleepDurationMin: Int?,
+    val deepSleepMin: Int?,
+    val remSleepMin: Int?,
+    val restingHrBpm: Int?,
+    val hrvRmssdMs: Double?,
+    val steps: Long?,
+    val activeCaloriesKcal: Int?
+)
+
+data class HealthConnectRecoverySummary(
+    val hasAnyData: Boolean = false,
+    val latestSleepMin: Int? = null,
+    val latestSleepDeepMin: Int? = null,
+    val latestSleepRemMin: Int? = null,
+    val latestSleepDate: String? = null,
+    val avg7dSleepMin: Int? = null,
+    val latestRestingHrBpm: Int? = null,
+    val latestRestingHrDate: String? = null,
+    val avg7dRestingHrBpm: Int? = null,
+    val latestHrvMs: Double? = null,
+    val latestHrvDate: String? = null,
+    val avg7dHrvMs: Double? = null,
+    val latestSteps: Long? = null,
+    val latestStepsDate: String? = null,
+    val avg7dSteps: Long? = null,
+    val latestActiveCaloriesKcal: Int? = null,
+    val latestWeightLb: Double? = null,
+    val latestWeightDate: String? = null,
+    val latestBodyFatPercent: Double? = null,
+    val latestBodyFatDate: String? = null,
+    val recentDays: List<HealthConnectDayRow> = emptyList(),
+    val recentExternalExercises: List<HealthConnectExerciseRow> = emptyList()
+)
+
 data class DashboardData(
     val kpis: DashboardKpis = DashboardKpis(),
     val mainLiftPoints: List<MainLiftPoint> = emptyList(),
@@ -185,6 +233,10 @@ data class DashboardData(
     val rideRows: List<RideSummaryRow> = emptyList(),
     val recentWorkouts: List<WorkoutLogRow> = emptyList(),
     val unmatchedHrSessions: List<WorkoutHrDetail> = emptyList(),
+    val healthConnect: HealthConnectRecoverySummary = HealthConnectRecoverySummary(),
+    val sharedToHealthConnectWorkoutIds: Set<String> = emptySet(),
+    val sharedToHealthConnectRideIds: Set<String> = emptySet(),
+    val sharedToHealthConnectHrSessionIds: Set<String> = emptySet(),
     val latestBodyweightLb: Double? = null,
     val latestBodyweightDate: String? = null
 )

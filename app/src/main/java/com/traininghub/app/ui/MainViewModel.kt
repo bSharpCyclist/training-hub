@@ -10,9 +10,14 @@ import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BleUuids
 import com.traininghub.app.data.ble.HrRecordingController
 import com.traininghub.app.data.ble.HrRecordingState
+import com.traininghub.app.data.healthconnect.HealthConnectRepository
+import com.traininghub.app.data.healthconnect.HealthConnectStatus
 import com.traininghub.app.data.local.CoachMessageEntity
 import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.local.ExerciseTemplateEntity
+import com.traininghub.app.data.local.HealthConnectDailyEntity
+import com.traininghub.app.data.local.HealthConnectExerciseEntity
+import com.traininghub.app.data.local.HealthConnectExportEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.local.SecureCredentialStore
@@ -24,6 +29,7 @@ import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.RideDetailData
 import com.traininghub.app.domain.model.RoutineDraft
+import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.settings.SettingsUiState
@@ -49,7 +55,8 @@ class MainViewModel(
     private val coachRepo: GeminiCoachRepository,
     private val stravaAuth: StravaAuthManager,
     private val bleManager: BleConnectionManager,
-    private val hrRecorder: HrRecordingController
+    private val hrRecorder: HrRecordingController,
+    private val healthConnectRepo: HealthConnectRepository
 ) : ViewModel() {
 
     private val _activeThreadId = MutableStateFlow("main_coach_thread")
@@ -60,15 +67,30 @@ class MainViewModel(
 
     val bleHrStatus: StateFlow<BleHrStatusSnapshot> = bleManager.status
     val hrRecordingState: StateFlow<HrRecordingState> = hrRecorder.recordingState
+    val healthConnectStatus: StateFlow<HealthConnectStatus> = healthConnectRepo.status
+
+    private val _isSyncingHealthConnect = MutableStateFlow(false)
+    val isSyncingHealthConnect: StateFlow<Boolean> = _isSyncingHealthConnect.asStateFlow()
+
+    private val _sharingHealthConnectKey = MutableStateFlow<String?>(null)
+    val sharingHealthConnectKey: StateFlow<String?> = _sharingHealthConnectKey.asStateFlow()
 
     val coachThreads: StateFlow<List<CoachThreadEntity>> = dao.observeCoachThreads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    // Reactive Dashboard computed directly from Room cache (including local BLE HR streams)
+    // Reactive Dashboard computed directly from Room cache (Hevy, Strava, BLE HR, Health Connect)
     private val hrInputsFlow = combine(
         dao.observeHrSessions(),
         _userMaxHrBpm
     ) { sessions, maxHr -> sessions to maxHr }
+
+    private val hcInputsFlow = combine(
+        dao.observeHealthConnectDaily(),
+        dao.observeHealthConnectExercises(),
+        dao.observeHealthConnectExports()
+    ) { daily, exercises, exports ->
+        HealthConnectInputs(daily, exercises, exports)
+    }
 
     private val baseTrainingFlow = combine(
         dao.observeAllSets(),
@@ -82,8 +104,9 @@ class MainViewModel(
 
     val dashboardData: StateFlow<DashboardData> = combine(
         baseTrainingFlow,
-        hrInputsFlow
-    ) { base, (hrSessions, maxHr) ->
+        hrInputsFlow,
+        hcInputsFlow
+    ) { base, (hrSessions, maxHr), hc ->
         TrainingAnalyticsEngine.buildDashboard(
             sets = base.sets,
             bodyweights = base.bodyweights,
@@ -91,7 +114,10 @@ class MainViewModel(
             streams = base.streams,
             liftHr = base.liftHr,
             hrSessions = hrSessions,
-            maxHrBpm = maxHr
+            maxHrBpm = maxHr,
+            hcDaily = hc.daily,
+            hcExercises = hc.exercises,
+            hcExports = hc.exports
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardData())
 
@@ -147,6 +173,11 @@ class MainViewModel(
             }
         }
 
+        // Refresh Health Connect availability & permissions on startup
+        viewModelScope.launch {
+            healthConnectRepo.refreshStatus()
+        }
+
         // Keep Settings cache counts and bike list fresh
         viewModelScope.launch {
             val cloudCounts = combine(
@@ -158,20 +189,36 @@ class MainViewModel(
             ) { workouts, rides, streams, templates, bikes ->
                 Triple(workouts.size, rides.size, Triple(streams.size, templates.size, bikes))
             }
-            combine(cloudCounts, dao.observeHrSessions()) { (wCount, rCount, rest), hrSessions ->
+            val localCounts = combine(
+                dao.observeHrSessions(),
+                dao.observeHealthConnectDaily(),
+                dao.observeHealthConnectExercises()
+            ) { hrSessions, hcDaily, hcExercises ->
+                Triple(hrSessions.count { !it.isInProgress }, hcDaily.size, hcExercises.size)
+            }
+            combine(cloudCounts, localCounts) { (wCount, rCount, rest), (hrCount, hcDayCount, hcExCount) ->
                 val (sCount, tCount, bikes) = rest
-                Triple(Triple(wCount, rCount, sCount), Triple(tCount, hrSessions.count { !it.isInProgress }, bikes), Unit)
-            }.collect { (countsA, countsB, _) ->
-                val (wCount, rCount, sCount) = countsA
-                val (tCount, hrCount, bikes) = countsB
+                SettingsCountsSnapshot(
+                    workouts = wCount,
+                    rides = rCount,
+                    streams = sCount,
+                    templates = tCount,
+                    hrSessions = hrCount,
+                    hcDays = hcDayCount,
+                    hcExercises = hcExCount,
+                    bikes = bikes
+                )
+            }.collect { counts ->
                 _settingsState.update {
                     it.copy(
-                        cachedWorkoutCount = wCount,
-                        cachedRideCount = rCount,
-                        cachedStreamCount = sCount,
-                        cachedTemplateCount = tCount,
-                        cachedHrSessionCount = hrCount,
-                        bikes = bikes,
+                        cachedWorkoutCount = counts.workouts,
+                        cachedRideCount = counts.rides,
+                        cachedStreamCount = counts.streams,
+                        cachedTemplateCount = counts.templates,
+                        cachedHrSessionCount = counts.hrSessions,
+                        cachedHealthConnectDays = counts.hcDays,
+                        cachedHealthConnectExercises = counts.hcExercises,
+                        bikes = counts.bikes,
                         selectedBikeGearId = credentials.stravaBikeGearId,
                         selectedBikeGearName = credentials.stravaBikeGearName,
                         savedHrDeviceAddress = credentials.savedHrDeviceAddress,
@@ -213,7 +260,9 @@ class MainViewModel(
     private fun _settingsStateOrEmptyBikes() = emptyList<com.traininghub.app.data.local.StravaBikeEntity>()
 
     fun hasAnyApiConfigured(): Boolean =
-        credentials.hevyApiKey.isNotBlank() || credentials.isStravaConnected
+        credentials.hevyApiKey.isNotBlank() ||
+            credentials.isStravaConnected ||
+            healthConnectRepo.status.value.isConnected
 
     fun syncNow(forceFull: Boolean = false) {
         if (_isSyncing.value) return
@@ -222,13 +271,27 @@ class MainViewModel(
             _syncBanner.value = null
             try {
                 val res = syncRepo.syncAll(forceFull = forceFull)
-                val summary = res.toSummaryString()
-                _syncBanner.value = summary
+                val hcStatus = healthConnectRepo.refreshStatus()
+                val hcNote = if (hcStatus.canReadAny) {
+                    healthConnectRepo.syncFromHealthConnect(forceFull = forceFull)
+                        .fold(
+                            onSuccess = { it.toSummaryString() },
+                            onFailure = { "Health Connect: ${it.message}" }
+                        )
+                } else null
+
+                val baseSummary = res.toSummaryString()
+                val combinedSummary = listOfNotNull(
+                    baseSummary.takeIf { it != "Up to date" || hcNote == null },
+                    hcNote
+                ).joinToString(" · ").ifBlank { "Up to date" }
+
+                _syncBanner.value = combinedSummary
                 _settingsState.update {
                     it.copy(
                         lastSyncEpochMs = credentials.lastSyncEpochMs,
-                        lastSyncSummary = summary,
-                        statusBanner = summary,
+                        lastSyncSummary = combinedSummary,
+                        statusBanner = combinedSummary,
                         isStravaConnected = credentials.isStravaConnected,
                         stravaAthleteName = credentials.stravaAthleteName,
                         selectedBikeGearId = credentials.stravaBikeGearId,
@@ -600,6 +663,9 @@ class MainViewModel(
     }
 
     fun onAppForegrounded() {
+        viewModelScope.launch {
+            healthConnectRepo.refreshStatus()
+        }
         if (!credentials.autoConnectHrStrap || !credentials.hasSavedHrDevice) return
         if (userManuallyDisconnectedHr || hrRecorder.recordingState.value.isRecording) return
         bleManager.connectHeartRateDevice(
@@ -662,8 +728,22 @@ class MainViewModel(
     }
 
     fun stopHrRecording() {
+        val sessionIdToMaybeShare = hrRecorder.recordingState.value.sessionId
         hrRecorder.stopRecordingAndSave { summary ->
             _syncBanner.value = summary
+            if (credentials.healthConnectAutoShareBleWorkouts && sessionIdToMaybeShare != null) {
+                viewModelScope.launch {
+                    val entity = withContext(Dispatchers.IO) { dao.getHrSession(sessionIdToMaybeShare) }
+                    val detail = entity?.let {
+                        TrainingAnalyticsEngine.buildWorkoutHrDetail(it, credentials.userMaxHrBpm)
+                    }
+                    if (detail != null && healthConnectRepo.status.value.canWriteWorkouts) {
+                        healthConnectRepo.shareStandaloneHrSession(detail).onSuccess { msg ->
+                            _syncBanner.value = "$summary · $msg"
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -678,17 +758,109 @@ class MainViewModel(
         _settingsState.update { it.copy(statusBanner = message) }
     }
 
+    // --- Android Health Connect (Google Health / Fitbit bidirectional sync) ---
+
+    fun onHealthConnectPermissionsResult(granted: Set<String>) {
+        viewModelScope.launch {
+            val st = healthConnectRepo.refreshStatus()
+            val msg = if (st.isConnected) {
+                "Health Connect connected (${st.readPermissionsGrantedCount}/${st.readPermissionsTotalCount} read, ${st.writePermissionsGrantedCount}/${st.writePermissionsTotalCount} write)."
+            } else {
+                "No Health Connect permissions were granted. You can enable them in Health Connect Settings."
+            }
+            _settingsState.update { it.copy(statusBanner = msg) }
+            if (st.canReadAny) {
+                syncHealthConnect(forceFull = false)
+            }
+        }
+    }
+
+    fun syncHealthConnect(forceFull: Boolean = false) {
+        if (_isSyncingHealthConnect.value) return
+        viewModelScope.launch {
+            _isSyncingHealthConnect.value = true
+            val res = healthConnectRepo.syncFromHealthConnect(forceFull = forceFull)
+            val msg = res.fold(
+                onSuccess = { it.toSummaryString() },
+                onFailure = { "Health Connect sync error: ${it.message}" }
+            )
+            _syncBanner.value = msg
+            _settingsState.update { it.copy(statusBanner = msg) }
+            _isSyncingHealthConnect.value = false
+        }
+    }
+
+    fun setHealthConnectAutoShare(enabled: Boolean) {
+        healthConnectRepo.setAutoShareBleWorkouts(enabled)
+        _settingsState.update {
+            it.copy(
+                statusBanner = if (enabled) {
+                    "Auto-share enabled for standalone BLE HR recordings."
+                } else {
+                    "Auto-share disabled. You can still share any workout with one tap on the Dashboard."
+                }
+            )
+        }
+    }
+
+    fun shareWorkoutToHealthConnect(workout: WorkoutLogRow) {
+        val key = "workout_${workout.workoutId}"
+        if (_sharingHealthConnectKey.value != null) return
+        viewModelScope.launch {
+            _sharingHealthConnectKey.value = key
+            val res = healthConnectRepo.shareWorkout(workout)
+            val msg = res.fold(
+                onSuccess = { it },
+                onFailure = { "Could not share workout: ${it.message}" }
+            )
+            _syncBanner.value = msg
+            _sharingHealthConnectKey.value = null
+        }
+    }
+
+    fun shareRideToHealthConnect(detail: RideDetailData) {
+        val key = "ride_${detail.ride.rideId}"
+        if (_sharingHealthConnectKey.value != null) return
+        viewModelScope.launch {
+            _sharingHealthConnectKey.value = key
+            val res = healthConnectRepo.shareRide(detail)
+            val msg = res.fold(
+                onSuccess = { it },
+                onFailure = { "Could not share ride: ${it.message}" }
+            )
+            _syncBanner.value = msg
+            _sharingHealthConnectKey.value = null
+        }
+    }
+
+    fun shareStandaloneHrToHealthConnect(detail: WorkoutHrDetail) {
+        val key = "hr_${detail.sessionId}"
+        if (_sharingHealthConnectKey.value != null) return
+        viewModelScope.launch {
+            _sharingHealthConnectKey.value = key
+            val res = healthConnectRepo.shareStandaloneHrSession(detail)
+            val msg = res.fold(
+                onSuccess = { it },
+                onFailure = { "Could not share HR recording: ${it.message}" }
+            )
+            _syncBanner.value = msg
+            _sharingHealthConnectKey.value = null
+        }
+    }
+
     fun clearLocalCache() {
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllTrainingCache()
             credentials.lastSyncEpochMs = 0L
             credentials.lastStravaSyncEpochSec = 0L
+            credentials.healthConnectLastSyncMs = 0L
             credentials.lastSyncSummary = ""
+            healthConnectRepo.refreshStatus()
             _settingsState.update {
                 it.copy(
                     lastSyncEpochMs = 0L,
                     lastSyncSummary = "",
-                    statusBanner = "Cloud cache cleared (local BLE HR recordings preserved). Tap Sync Now to re-download."
+                    statusBanner = "Cloud & Health Connect cache cleared (local BLE HR recordings preserved). Tap Sync Now to re-download."
                 )
             }
         }
@@ -702,6 +874,23 @@ class MainViewModel(
         val liftHr: List<com.traininghub.app.data.local.StravaLiftHrEntity>
     )
 
+    private data class HealthConnectInputs(
+        val daily: List<HealthConnectDailyEntity>,
+        val exercises: List<HealthConnectExerciseEntity>,
+        val exports: List<HealthConnectExportEntity>
+    )
+
+    private data class SettingsCountsSnapshot(
+        val workouts: Int,
+        val rides: Int,
+        val streams: Int,
+        val templates: Int,
+        val hrSessions: Int,
+        val hcDays: Int,
+        val hcExercises: Int,
+        val bikes: List<com.traininghub.app.data.local.StravaBikeEntity>
+    )
+
     class Factory(
         private val dao: TrainingDao,
         private val credentials: SecureCredentialStore,
@@ -709,7 +898,8 @@ class MainViewModel(
         private val coachRepo: GeminiCoachRepository,
         private val stravaAuth: StravaAuthManager,
         private val bleManager: BleConnectionManager,
-        private val hrRecorder: HrRecordingController
+        private val hrRecorder: HrRecordingController,
+        private val healthConnectRepo: HealthConnectRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -720,7 +910,8 @@ class MainViewModel(
                 coachRepo = coachRepo,
                 stravaAuth = stravaAuth,
                 bleManager = bleManager,
-                hrRecorder = hrRecorder
+                hrRecorder = hrRecorder,
+                healthConnectRepo = healthConnectRepo
             ) as T
         }
     }

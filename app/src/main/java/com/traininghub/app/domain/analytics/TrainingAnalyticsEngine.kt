@@ -2,6 +2,9 @@ package com.traininghub.app.domain.analytics
 
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.local.BodyMeasurementEntity
+import com.traininghub.app.data.local.HealthConnectDailyEntity
+import com.traininghub.app.data.local.HealthConnectExerciseEntity
+import com.traininghub.app.data.local.HealthConnectExportEntity
 import com.traininghub.app.data.local.HrSessionEntity
 import com.traininghub.app.data.local.StravaLiftHrEntity
 import com.traininghub.app.data.local.StravaRideEntity
@@ -10,6 +13,9 @@ import com.traininghub.app.data.local.WorkoutSetEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.DashboardKpis
+import com.traininghub.app.domain.model.HealthConnectDayRow
+import com.traininghub.app.domain.model.HealthConnectExerciseRow
+import com.traininghub.app.domain.model.HealthConnectRecoverySummary
 import com.traininghub.app.domain.model.HrDataSource
 import com.traininghub.app.domain.model.HrStreamPoint
 import com.traininghub.app.domain.model.HrZoneBreakdown
@@ -39,7 +45,8 @@ import kotlin.math.roundToLong
 
 /**
  * Pure-Kotlin analytics engine matching 100% of the Claude Training Dashboard formulas,
- * plus per-ride sprint-by-sprint breakdown and direct BLE 1 Hz heart rate analytics.
+ * plus per-ride sprint-by-sprint breakdown, direct BLE 1 Hz heart rate analytics,
+ * and Google Health / Health Connect recovery & readiness trends.
  */
 object TrainingAnalyticsEngine {
 
@@ -53,6 +60,9 @@ object TrainingAnalyticsEngine {
         liftHr: List<StravaLiftHrEntity>,
         hrSessions: List<HrSessionEntity> = emptyList(),
         maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
+        hcDaily: List<HealthConnectDailyEntity> = emptyList(),
+        hcExercises: List<HealthConnectExerciseEntity> = emptyList(),
+        hcExports: List<HealthConnectExportEntity> = emptyList(),
         nowEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DashboardData {
@@ -94,6 +104,11 @@ object TrainingAnalyticsEngine {
             .take(10)
             .toList()
 
+        val hcSummary = buildHealthConnectSummary(hcDaily, hcExercises, nowEpochMs, zoneId)
+        val exportedWorkouts = hcExports.filter { it.sourceKind == "workout" }.map { it.sourceId }.toSet()
+        val exportedRides = hcExports.filter { it.sourceKind == "ride" }.map { it.sourceId }.toSet()
+        val exportedHrSessions = hcExports.filter { it.sourceKind == "hr_session" }.map { it.sourceId }.toSet()
+
         val recentWorkouts = allWorkouts.take(TrainingConfig.RECENT_WORKOUTS_LIMIT)
         val latestBw = sortedBw.lastOrNull()
 
@@ -106,8 +121,12 @@ object TrainingAnalyticsEngine {
             rideRows = rideRows,
             recentWorkouts = recentWorkouts,
             unmatchedHrSessions = unmatchedHr,
-            latestBodyweightLb = latestBw?.weightLb,
-            latestBodyweightDate = latestBw?.date
+            healthConnect = hcSummary,
+            sharedToHealthConnectWorkoutIds = exportedWorkouts,
+            sharedToHealthConnectRideIds = exportedRides,
+            sharedToHealthConnectHrSessionIds = exportedHrSessions,
+            latestBodyweightLb = latestBw?.weightLb ?: hcSummary.latestWeightLb,
+            latestBodyweightDate = latestBw?.date ?: hcSummary.latestWeightDate
         )
     }
 
@@ -841,6 +860,111 @@ object TrainingAnalyticsEngine {
         }
         val lowestAfterPeak = chosen.minOfOrNull { it.bpm } ?: return null
         return (peakPoint.bpm - lowestAfterPeak).coerceAtLeast(0)
+    }
+
+    fun buildHealthConnectSummary(
+        daily: List<HealthConnectDailyEntity>,
+        exercises: List<HealthConnectExerciseEntity>,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): HealthConnectRecoverySummary {
+        if (daily.isEmpty() && exercises.isEmpty()) return HealthConnectRecoverySummary()
+
+        val sorted = daily.sortedByDescending { it.date }
+        val cutoff7d = epochToLocalDate(nowEpochMs, zoneId).minusDays(6).toString()
+        val last7 = sorted.filter { it.date >= cutoff7d }
+
+        val latestSleep = sorted.firstOrNull { (it.sleepDurationMin ?: 0) > 0 }
+        val sleep7Vals = last7.mapNotNull { it.sleepDurationMin?.takeIf { m -> m > 0 } }
+        val avg7Sleep = if (sleep7Vals.isNotEmpty()) sleep7Vals.average().roundToInt() else null
+
+        val latestRhr = sorted.firstOrNull { (it.restingHrBpm ?: 0) > 0 }
+        val rhr7Vals = last7.mapNotNull { it.restingHrBpm?.takeIf { b -> b > 0 } }
+        val avg7Rhr = if (rhr7Vals.isNotEmpty()) rhr7Vals.average().roundToInt() else null
+
+        val latestHrv = sorted.firstOrNull { (it.hrvRmssdMs ?: 0.0) > 0.0 }
+        val hrv7Vals = last7.mapNotNull { it.hrvRmssdMs?.takeIf { h -> h > 0.0 } }
+        val avg7Hrv = if (hrv7Vals.isNotEmpty()) (hrv7Vals.average() * 10.0).roundToInt() / 10.0 else null
+
+        val latestSteps = sorted.firstOrNull { (it.steps ?: 0L) > 0L }
+        val steps7Vals = last7.mapNotNull { it.steps?.takeIf { s -> s > 0L } }
+        val avg7Steps = if (steps7Vals.isNotEmpty()) steps7Vals.average().roundToLong() else null
+
+        val latestActiveCal = sorted.firstOrNull { (it.activeCaloriesKcal ?: 0) > 0 }?.activeCaloriesKcal
+        val latestWeight = sorted.firstOrNull { (it.weightLb ?: 0.0) > 0.0 }
+        val latestBodyFat = sorted.firstOrNull { (it.bodyFatPercent ?: 0.0) > 0.0 }
+
+        val recentDayRows = sorted.take(7).map { d ->
+            HealthConnectDayRow(
+                date = d.date,
+                sleepDurationMin = d.sleepDurationMin,
+                deepSleepMin = d.deepSleepMin,
+                remSleepMin = d.remSleepMin,
+                restingHrBpm = d.restingHrBpm,
+                hrvRmssdMs = d.hrvRmssdMs,
+                steps = d.steps,
+                activeCaloriesKcal = d.activeCaloriesKcal
+            )
+        }
+
+        val recentExercises = exercises
+            .sortedByDescending { it.startEpochMs }
+            .take(8)
+            .map { e ->
+                HealthConnectExerciseRow(
+                    id = e.id,
+                    title = e.title,
+                    typeLabel = e.exerciseTypeLabel,
+                    startEpochMs = e.startEpochMs,
+                    durationMin = e.durationMin,
+                    avgHr = e.avgHr,
+                    maxHr = e.maxHr,
+                    activeCaloriesKcal = e.activeCaloriesKcal,
+                    sourceLabel = friendlyHealthConnectSourceLabel(e.sourcePackage)
+                )
+            }
+
+        val hasAny = latestSleep != null || latestRhr != null || latestHrv != null ||
+            latestSteps != null || latestWeight != null || latestBodyFat != null ||
+            recentExercises.isNotEmpty()
+
+        return HealthConnectRecoverySummary(
+            hasAnyData = hasAny,
+            latestSleepMin = latestSleep?.sleepDurationMin,
+            latestSleepDeepMin = latestSleep?.deepSleepMin,
+            latestSleepRemMin = latestSleep?.remSleepMin,
+            latestSleepDate = latestSleep?.date,
+            avg7dSleepMin = avg7Sleep,
+            latestRestingHrBpm = latestRhr?.restingHrBpm,
+            latestRestingHrDate = latestRhr?.date,
+            avg7dRestingHrBpm = avg7Rhr,
+            latestHrvMs = latestHrv?.hrvRmssdMs,
+            latestHrvDate = latestHrv?.date,
+            avg7dHrvMs = avg7Hrv,
+            latestSteps = latestSteps?.steps,
+            latestStepsDate = latestSteps?.date,
+            avg7dSteps = avg7Steps,
+            latestActiveCaloriesKcal = latestActiveCal,
+            latestWeightLb = latestWeight?.weightLb,
+            latestWeightDate = latestWeight?.date,
+            latestBodyFatPercent = latestBodyFat?.bodyFatPercent,
+            latestBodyFatDate = latestBodyFat?.date,
+            recentDays = recentDayRows,
+            recentExternalExercises = recentExercises
+        )
+    }
+
+    fun friendlyHealthConnectSourceLabel(packageName: String): String = when {
+        packageName.contains("fitbit", ignoreCase = true) ||
+            packageName.contains("google.android.apps.health", ignoreCase = true) -> "Google Health"
+        packageName.contains("garmin", ignoreCase = true) -> "Garmin"
+        packageName.contains("hevy", ignoreCase = true) -> "Hevy"
+        packageName.contains("strava", ignoreCase = true) -> "Strava"
+        packageName.contains("shealth", ignoreCase = true) -> "Samsung Health"
+        packageName.contains("ouraring", ignoreCase = true) -> "Oura"
+        packageName.contains("withings", ignoreCase = true) -> "Withings"
+        packageName.isBlank() -> "Health Connect"
+        else -> packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
     }
 
     private fun decodeIntList(raw: String): List<Int> =

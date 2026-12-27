@@ -161,3 +161,52 @@ data class HrSessionEntity(
     val linkedWorkoutId: String? = null,
     val isInProgress: Boolean = false
 )
+
+@Entity(tableName = "hc_daily_metrics")
+data class HealthConnectDailyEntity(
+    @PrimaryKey val date: String, // Local date YYYY-MM-DD
+    val sleepDurationMin: Int? = null,
+    val deepSleepMin: Int? = null,
+    val remSleepMin: Int? = null,
+    val lightSleepMin: Int? = null,
+    val awakeSleepMin: Int? = null,
+    val restingHrBpm: Int? = null,
+    val hrvRmssdMs: Double? = null,
+    val steps: Long? = null,
+    val activeCaloriesKcal: Int? = null,
+    val totalCaloriesKcal: Int? = null,
+    val weightKg: Double? = null,
+    val weightLb: Double? = null,
+    val bodyFatPercent: Double? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "hc_exercises",
+    indices = [Index("startEpochMs")]
+)
+data class HealthConnectExerciseEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val exerciseType: Int,
+    val exerciseTypeLabel: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val durationMin: Int,
+    val avgHr: Int? = null,
+    val maxHr: Int? = null,
+    val activeCaloriesKcal: Int? = null,
+    val distanceMeters: Double? = null,
+    val sourcePackage: String = "",
+    val notes: String? = null
+)
+
+@Entity(tableName = "hc_exports")
+data class HealthConnectExportEntity(
+    @PrimaryKey val clientRecordId: String, // e.g., "th_workout_<workoutId>"
+    val sourceKind: String,                 // "workout", "ride", "hr_session"
+    val sourceId: String,
+    val exportedAtMs: Long,
+    val hcRecordId: String? = null,
+    val hrSampleCount: Int = 0
+)
