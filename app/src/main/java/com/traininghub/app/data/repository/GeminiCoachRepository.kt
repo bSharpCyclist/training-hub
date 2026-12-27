@@ -198,6 +198,8 @@ class GeminiCoachRepository(
         val streams = dao.getAllStravaRideStreams()
         val liftHr = dao.getAllStravaLiftHr()
         val hrSessions = dao.getAllHrSessions()
+        val hcDaily = dao.getAllHealthConnectDaily()
+        val hcExercises = dao.getAllHealthConnectExercises()
         val routines = dao.getAllRoutines()
         val maxHrBpm = credentials.userMaxHrBpm
 
@@ -208,13 +210,15 @@ class GeminiCoachRepository(
             streams = streams,
             liftHr = liftHr,
             hrSessions = hrSessions,
-            maxHrBpm = maxHrBpm
+            maxHrBpm = maxHrBpm,
+            hcDaily = hcDaily,
+            hcExercises = hcExercises
         )
         val zone = ZoneId.systemDefault()
 
         return buildString {
             appendLine("You are the user's personal strength and conditioning coach inside their Android app Training Hub.")
-            appendLine("You have live access to their combined Hevy (lifting, bodyweight, routines), Strava (REP Strive Airbike intervals & lifting HR), and direct Garmin BLE 1 Hz heart rate strap recordings below.")
+            appendLine("You have live access to their combined Hevy (lifting, bodyweight, routines), Strava (REP Strive Airbike intervals & lifting HR), direct Garmin BLE 1 Hz heart rate strap recordings, and Google Health / Health Connect recovery & daily activity metrics below.")
             appendLine("Be concise, direct, data-driven, and practical. Always express lifting weights in pounds (lb).")
             appendLine()
             appendLine("## Routine Proposal Rule")
@@ -228,8 +232,61 @@ class GeminiCoachRepository(
             appendLine()
 
             if (dashboard.latestBodyweightLb != null) {
-                appendLine("## Latest Bodyweight (Hevy)")
-                appendLine("${"%.1f".format(dashboard.latestBodyweightLb)} lb (on ${dashboard.latestBodyweightDate})")
+                val bfNote = dashboard.healthConnect.latestBodyFatPercent?.let {
+                    ", Body Fat ${"%.1f".format(it)}% (${dashboard.healthConnect.latestBodyFatDate})"
+                }.orEmpty()
+                appendLine("## Latest Body Metrics")
+                appendLine("${"%.1f".format(dashboard.latestBodyweightLb)} lb (on ${dashboard.latestBodyweightDate})$bfNote")
+                appendLine()
+            }
+
+            val hc = dashboard.healthConnect
+            if (hc.hasAnyData) {
+                appendLine("## Recovery & Daily Activity (Google Health / Health Connect)")
+                hc.latestSleepMin?.let { sMin ->
+                    val stages = listOfNotNull(
+                        hc.latestSleepDeepMin?.let { "Deep ${it}m" },
+                        hc.latestSleepRemMin?.let { "REM ${it}m" }
+                    ).joinToString(", ").takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    val avg7 = hc.avg7dSleepMin?.let { "; 7d avg ${it / 60}h ${it % 60}m" }.orEmpty()
+                    appendLine("- Sleep (${hc.latestSleepDate}): ${sMin / 60}h ${sMin % 60}m$stages$avg7")
+                }
+                hc.latestRestingHrBpm?.let { rhr ->
+                    val avg7 = hc.avg7dRestingHrBpm?.let { "; 7d avg $it bpm" }.orEmpty()
+                    appendLine("- Resting HR (${hc.latestRestingHrDate}): $rhr bpm$avg7")
+                }
+                hc.latestHrvMs?.let { hrv ->
+                    val avg7 = hc.avg7dHrvMs?.let { "; 7d avg ${"%.1f".format(it)} ms" }.orEmpty()
+                    appendLine("- Overnight HRV RMSSD (${hc.latestHrvDate}): ${"%.1f".format(hrv)} ms$avg7")
+                }
+                hc.latestSteps?.let { steps ->
+                    val avg7 = hc.avg7dSteps?.let { "; 7d avg $it/day" }.orEmpty()
+                    val cal = hc.latestActiveCaloriesKcal?.let { ", $it active kcal" }.orEmpty()
+                    appendLine("- Daily Activity (${hc.latestStepsDate}): $steps steps$cal$avg7")
+                }
+                if (hc.recentDays.isNotEmpty()) {
+                    appendLine("Recent 7-day trend:")
+                    hc.recentDays.forEach { d ->
+                        val parts = buildList {
+                            d.sleepDurationMin?.let { add("Sleep ${it / 60}h${"%02d".format(it % 60)}m") }
+                            d.restingHrBpm?.let { add("RHR $it") }
+                            d.hrvRmssdMs?.let { add("HRV ${"%.0f".format(it)}ms") }
+                            d.steps?.let { add("${it} steps") }
+                        }
+                        if (parts.isNotEmpty()) {
+                            appendLine("  - ${d.date}: ${parts.joinToString(" · ")}")
+                        }
+                    }
+                }
+                if (hc.recentExternalExercises.isNotEmpty()) {
+                    appendLine("External workouts/cardio via Health Connect:")
+                    hc.recentExternalExercises.take(6).forEach { ex ->
+                        val dStr = Instant.ofEpochMilli(ex.startEpochMs).atZone(zone).format(dateFmt)
+                        val hr = ex.avgHr?.let { ", HR $it/${ex.maxHr ?: "-"} bpm" }.orEmpty()
+                        val kcal = ex.activeCaloriesKcal?.let { ", $it kcal" }.orEmpty()
+                        appendLine("  - $dStr: ${ex.title} (${ex.typeLabel}, ${ex.durationMin}m$hr$kcal · ${ex.sourceLabel})")
+                    }
+                }
                 appendLine()
             }
 

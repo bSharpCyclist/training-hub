@@ -186,6 +186,15 @@ class SecureCredentialStore(context: Context) {
             .apply()
     }
 
+    // --- Health Connect ---
+    var healthConnectLastSyncMs: Long
+        get() = prefs.getLong(KEY_HC_LAST_SYNC_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_HC_LAST_SYNC_MS, value).apply()
+
+    var healthConnectAutoShareBleWorkouts: Boolean
+        get() = prefs.getBoolean(KEY_HC_AUTO_SHARE_BLE, false)
+        set(value) = prefs.edit().putBoolean(KEY_HC_AUTO_SHARE_BLE, value).apply()
+
     // --- Sync Metadata ---
     var lastSyncEpochMs: Long
         get() = prefs.getLong(KEY_LAST_SYNC_MS, 0L)
@@ -222,6 +231,8 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_BLE_HR_BATTERY = "ble_hr_last_battery"
         private const val KEY_BLE_HR_AUTO_CONNECT = "ble_hr_auto_connect"
         private const val KEY_USER_MAX_HR_BPM = "user_max_hr_bpm"
+        private const val KEY_HC_LAST_SYNC_MS = "hc_last_sync_ms"
+        private const val KEY_HC_AUTO_SHARE_BLE = "hc_auto_share_ble"
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"
         private const val KEY_LAST_STRAVA_SYNC_SEC = "last_strava_sync_sec"
         private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"

@@ -17,17 +17,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +53,11 @@ import com.traininghub.app.ui.theme.ChartPalette
 @Composable
 fun RideDetailScreen(
     detail: RideDetailData?,
+    isSharedToHealthConnect: Boolean = false,
+    isSharingToHealthConnect: Boolean = false,
     onBack: () -> Unit,
-    onAnalyzeInCoach: (RideDetailData) -> Unit
+    onAnalyzeInCoach: (RideDetailData) -> Unit,
+    onShareToHealthConnect: (RideDetailData) -> Unit = {}
 ) {
     var showCadence by remember { mutableStateOf(true) }
     var showHeartRate by remember { mutableStateOf(true) }
@@ -180,15 +185,37 @@ fun RideDetailScreen(
                 }
             }
 
-            // Coach button
+            // Coach & Health Connect actions
             item {
-                Button(
-                    onClick = { onAnalyzeInCoach(detail) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Analyze this ride in Gemini Coach")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onAnalyzeInCoach(detail) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Analyze this ride in Gemini Coach")
+                    }
+                    OutlinedButton(
+                        onClick = { onShareToHealthConnect(detail) },
+                        enabled = !isSharingToHealthConnect,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSharingToHealthConnect) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                if (isSharedToHealthConnect) Icons.Default.CheckCircle else Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isSharedToHealthConnect) "Shared to Google Health (Update)"
+                            else "Share Ride to Google Health"
+                        )
+                    }
                 }
             }
 

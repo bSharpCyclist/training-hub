@@ -3,6 +3,7 @@ package com.traininghub.app
 import android.app.Application
 import com.traininghub.app.data.ble.BleConnectionManager
 import com.traininghub.app.data.ble.HrRecordingController
+import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingHubDatabase
 import com.traininghub.app.data.remote.NetworkModule
@@ -24,6 +25,8 @@ class TrainingHubApp : Application() {
     lateinit var bleConnectionManager: BleConnectionManager
         private set
     lateinit var hrRecordingController: HrRecordingController
+        private set
+    lateinit var healthConnectRepository: HealthConnectRepository
         private set
 
     override fun onCreate() {
@@ -57,5 +60,10 @@ class TrainingHubApp : Application() {
             dao = database.trainingDao(),
             bleManager = bleConnectionManager
         ).also { it.recoverDanglingSessions() }
+        healthConnectRepository = HealthConnectRepository(
+            context = this,
+            dao = database.trainingDao(),
+            credentials = credentials
+        )
     }
 }
