@@ -36,11 +36,10 @@ data class AirBikeIntervalConfig(
             if (mode == AirBikeRideMode.FREE_RIDE) return 0
             val n = intervalsCount.coerceAtLeast(1)
             val sprint = sprintSec.coerceAtLeast(5)
-            val easy = easySec.coerceAtLeast(5)
+            val easy = easySec.coerceAtLeast(0)
             val warm = warmupSec.coerceAtLeast(0)
             val cool = cooldownSec.coerceAtLeast(0)
-            // After the last sprint, go directly into cooldown (no trailing easy rest before cooldown)
-            return warm + n * sprint + (n - 1).coerceAtLeast(0) * easy + cool
+            return warm + n * (sprint + easy) + cool
         }
 
     fun summaryLabel(): String = when (mode) {
@@ -90,7 +89,7 @@ object AirBikeIntervalEngine {
         if (config.mode == AirBikeRideMode.FREE_RIDE) return emptyList()
         val n = config.intervalsCount.coerceAtLeast(1)
         val sprint = config.sprintSec.coerceAtLeast(5)
-        val easy = config.easySec.coerceAtLeast(5)
+        val easy = config.easySec.coerceAtLeast(0)
         val warm = config.warmupSec.coerceAtLeast(0)
         val cool = config.cooldownSec.coerceAtLeast(0)
 
@@ -104,7 +103,7 @@ object AirBikeIntervalEngine {
         for (i in 1..n) {
             segments += Segment(IntervalPhase.SPRINT, i, cursor, sprint)
             cursor += sprint
-            if (i < n && easy > 0) {
+            if (easy > 0) {
                 segments += Segment(IntervalPhase.EASY, i, cursor, easy)
                 cursor += easy
             }

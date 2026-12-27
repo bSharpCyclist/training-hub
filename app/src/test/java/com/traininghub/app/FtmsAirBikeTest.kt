@@ -155,8 +155,8 @@ class FtmsAirBikeTest {
             warmupSec = 60,
             cooldownSec = 30
         )
-        // Total = 60 + 20 + 60 + 20 + 60 + 20 + 30 = 270s
-        assertEquals(270, cfg.totalPlannedSec)
+        // Total = 60 + 3 * (20 + 60) + 30 = 330s
+        assertEquals(330, cfg.totalPlannedSec)
         assertEquals("3 × 20s/60s", cfg.summaryLabel())
 
         // Warm-up at t=57 -> 3s remaining triggers COUNTDOWN_TICK
@@ -182,16 +182,53 @@ class FtmsAirBikeTest {
         // Skip warm-up at t=10 -> jumps to t=60 (Sprint 1 start)
         assertEquals(60, AirBikeIntervalEngine.nextPhaseStartSec(cfg, 10))
 
-        // After final sprint (t=240) -> Cooldown directly (no trailing easy rest)
+        // After final sprint (t=240) -> Easy 3 / 3 recovery (60s)
         val p240 = AirBikeIntervalEngine.evaluate(cfg, 240, prevTimerSec = 239)
-        assertEquals(IntervalPhase.COOLDOWN, p240.phase)
-        assertEquals(30, p240.phaseRemainingSec)
-        assertEquals(IntervalBeepEvent.START_COOLDOWN, p240.beepEvent)
+        assertEquals(IntervalPhase.EASY, p240.phase)
+        assertEquals(3, p240.currentInterval)
+        assertEquals(60, p240.phaseRemainingSec)
+        assertEquals(IntervalBeepEvent.START_EASY, p240.beepEvent)
 
-        // Completion at t=270
-        val p270 = AirBikeIntervalEngine.evaluate(cfg, 270, prevTimerSec = 269)
-        assertEquals(IntervalPhase.COMPLETED, p270.phase)
-        assertEquals(IntervalBeepEvent.WORKOUT_DONE, p270.beepEvent)
+        // After final easy (t=300) -> Cooldown (30s)
+        val p300 = AirBikeIntervalEngine.evaluate(cfg, 300, prevTimerSec = 299)
+        assertEquals(IntervalPhase.COOLDOWN, p300.phase)
+        assertEquals(30, p300.phaseRemainingSec)
+        assertEquals(IntervalBeepEvent.START_COOLDOWN, p300.beepEvent)
+
+        // Completion at t=330
+        val p330 = AirBikeIntervalEngine.evaluate(cfg, 330, prevTimerSec = 329)
+        assertEquals(IntervalPhase.COMPLETED, p330.phase)
+        assertEquals(IntervalBeepEvent.WORKOUT_DONE, p330.beepEvent)
+    }
+
+    @Test
+    fun `AirBikeIntervalEngine 1 interval 20s-60s with 30s warmup and no cooldown runs full 60s rest`() {
+        val cfg = AirBikeIntervalConfig(
+            mode = AirBikeRideMode.INTERVALS,
+            intervalsCount = 1,
+            sprintSec = 20,
+            easySec = 60,
+            warmupSec = 30,
+            cooldownSec = 0
+        )
+        assertEquals(110, cfg.totalPlannedSec)
+
+        // t=30 -> Sprint 1 / 1
+        val sprintStart = AirBikeIntervalEngine.evaluate(cfg, 30, prevTimerSec = 29)
+        assertEquals(IntervalPhase.SPRINT, sprintStart.phase)
+        assertEquals(20, sprintStart.phaseRemainingSec)
+        assertEquals(IntervalBeepEvent.START_SPRINT, sprintStart.beepEvent)
+
+        // t=50 -> Easy 1 / 1 (60s rest!)
+        val easyStart = AirBikeIntervalEngine.evaluate(cfg, 50, prevTimerSec = 49)
+        assertEquals(IntervalPhase.EASY, easyStart.phase)
+        assertEquals(60, easyStart.phaseRemainingSec)
+        assertEquals(IntervalBeepEvent.START_EASY, easyStart.beepEvent)
+
+        // t=110 -> Completed
+        val done = AirBikeIntervalEngine.evaluate(cfg, 110, prevTimerSec = 109)
+        assertEquals(IntervalPhase.COMPLETED, done.phase)
+        assertEquals(IntervalBeepEvent.WORKOUT_DONE, done.beepEvent)
     }
 
     @Test
