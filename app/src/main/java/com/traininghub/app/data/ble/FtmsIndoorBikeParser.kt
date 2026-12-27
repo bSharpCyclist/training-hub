@@ -48,8 +48,17 @@ object FtmsIndoorBikeParser {
 
     fun scaleResistanceLevel(raw: Int, range: FtmsResistanceRange?): Double {
         if (range != null) {
-            val usesTenths = usesTenthsScaling(range.rawMin, range.rawMax, range.rawIncrement)
-            return if (usesTenths) raw / 10.0 else raw.toDouble()
+            // Case 1: True fractional tenths range (e.g. 10..80 inc 1 -> 1.0..8.0 in 0.1 steps)
+            if (range.rawIncrement in 1..9 && range.rawMax >= 15) {
+                return raw / 10.0
+            }
+            // Case 2: Whole-step tenths descriptor (e.g. REP Strive 0x2AD6: raw 10..250 inc 10).
+            // Some consoles send 40 for level 4; REP Strive firmware sends integer 4 directly in 0x2AD2.
+            if (range.rawIncrement >= 10 && range.rawMax >= 15) {
+                val isScaledTenthsPacket = raw >= range.rawMin && (raw % range.rawIncrement == 0)
+                return if (isScaledTenthsPacket) raw / 10.0 else raw.toDouble()
+            }
+            return raw.toDouble()
         }
         // Without 0x2AD6 metadata: REP Strive VPR has 8 levels; values > 10 strongly indicate 0.1 resolution (e.g. 42 -> 4.2)
         return if (abs(raw) > 10) raw / 10.0 else raw.toDouble()

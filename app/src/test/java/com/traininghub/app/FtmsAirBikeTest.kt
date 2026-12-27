@@ -113,6 +113,39 @@ class FtmsAirBikeTest {
     }
 
     @Test
+    fun `parseIndoorBikeData decodes real REP Strive console packet with 0x2AD6 10-250 inc 10 and unscaled VPR 4`() {
+        // Exact 0x2AD6 descriptor captured from REP-ABIKE-5500-02041: raw 10..250 inc 10
+        val repRangeBytes = ByteArrayOutputStream().apply {
+            writeUInt16LE(this, 10)
+            writeUInt16LE(this, 250)
+            writeUInt16LE(this, 10)
+        }.toByteArray()
+        val range = FtmsIndoorBikeParser.parseSupportedResistanceRange(repRangeBytes)!!
+        assertEquals(1.0, range.minLevel, 0.001)
+        assertEquals(25.0, range.maxLevel, 0.001)
+        assertEquals(1.0, range.increment, 0.001)
+
+        // Exact 0x2AD2 notification captured from REP-ABIKE-5500-02041 at VPR level 4
+        val rawHex = "FC 0B 8C 05 2C 00 2E 00 D5 01 00 04 00 16 00 13 00 01 00 FF FF FF 41 7A 00"
+        val payload = rawHex.split(" ").map { it.toInt(16).toByte() }.toByteArray()
+
+        val parsed = FtmsIndoorBikeParser.parseIndoorBikeData(payload, resistanceRange = range)!!
+        assertEquals(0x0BFC, parsed.flags)
+        assertEquals(14.20, parsed.instantSpeedKmh!!, 0.001)
+        assertEquals(22.0, parsed.instantCadenceRpm!!, 0.001)
+        assertEquals(23.0, parsed.averageCadenceRpm!!, 0.001)
+        assertEquals(469, parsed.totalDistanceMeters)
+        assertEquals(4, parsed.resistanceLevelRaw)
+        assertEquals(4.0, parsed.resistanceLevel!!, 0.001)
+        assertEquals("4", FtmsIndoorBikeParser.formatResistanceValue(parsed.resistanceLevel))
+        assertEquals(22, parsed.instantPowerWatts)
+        assertEquals(19, parsed.averagePowerWatts)
+        assertEquals(1, parsed.totalEnergyKcal)
+        assertEquals(65, parsed.heartRateBpm)
+        assertEquals(122, parsed.elapsedTimeSec)
+    }
+
+    @Test
     fun `AirBikeIntervalEngine evaluates warmup sprints easy cooldown skip and countdown beeps`() {
         val cfg = AirBikeIntervalConfig(
             mode = AirBikeRideMode.INTERVALS,
