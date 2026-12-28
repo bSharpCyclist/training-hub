@@ -1,6 +1,7 @@
 package com.traininghub.app.domain.analytics
 
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.ble.FtmsIndoorBikeParser
 import com.traininghub.app.data.local.BodyMeasurementEntity
 import com.traininghub.app.data.local.HealthConnectDailyEntity
 import com.traininghub.app.data.local.HealthConnectExerciseEntity
@@ -113,6 +114,7 @@ object TrainingAnalyticsEngine {
         val rideMap = combinedRides.associateBy { it.rideId }
         val rideIntervals = combinedStreams.mapNotNull { st ->
             val r = rideMap[st.rideId]
+            val local = localRideMap[st.rideId]
             val startEpoch = r?.startEpochMs ?: parseLocalMs(st.startLocalIso, zoneId)
             detectRideSprints(
                 rideId = st.rideId,
@@ -121,7 +123,8 @@ object TrainingAnalyticsEngine {
                 times = decodeIntList(st.timeJson),
                 watts = decodeIntList(st.wattsJson),
                 cadences = decodeIntList(st.cadenceJson),
-                heartRates = decodeIntList(st.heartRateJson)
+                heartRates = decodeIntList(st.heartRateJson),
+                resistanceTenths = local?.let { decodeIntList(it.resistanceTenthsJson) } ?: emptyList()
             )
         }.sortedByDescending { it.startLocalIso }
 
@@ -390,7 +393,8 @@ object TrainingAnalyticsEngine {
         times: List<Int>,
         watts: List<Int>,
         cadences: List<Int>,
-        heartRates: List<Int>
+        heartRates: List<Int>,
+        resistanceTenths: List<Int> = emptyList()
     ): RideIntervalSummary? {
         if (watts.isEmpty()) return null
         val nonZeroWatts = watts.filter { it > 0 }.sorted()
@@ -430,6 +434,8 @@ object TrainingAnalyticsEngine {
             val segWatts = indices.map { watts[it] }
             val segRpms = indices.map { cadences.getOrNull(it)?.takeIf { c -> c >= 0 } ?: 0 }
             val segHrs = indices.mapNotNull { heartRates.getOrNull(it)?.takeIf { h -> h > 0 } }
+            val segResTenths = indices.mapNotNull { resistanceTenths.getOrNull(it)?.takeIf { r -> r > 0 } }
+            val (vprLevel, vprLabel) = summarizeSprintVprTenths(segResTenths)
             val startT = times.getOrNull(indices.first()) ?: indices.first()
             val endT = times.getOrNull(indices.last()) ?: indices.last()
             val dur = (endT - startT + 1).coerceAtLeast(indices.size)
@@ -444,7 +450,9 @@ object TrainingAnalyticsEngine {
                 avgWatts = segWatts.average().roundToInt(),
                 peakWatts = segWatts.maxOrNull() ?: 0,
                 avgHr = if (segHrs.isNotEmpty()) segHrs.average().roundToInt() else null,
-                maxHr = segHrs.maxOrNull()
+                maxHr = segHrs.maxOrNull(),
+                vprLevel = vprLevel,
+                vprLabel = vprLabel
             )
         }
 
@@ -461,9 +469,46 @@ object TrainingAnalyticsEngine {
         )
     }
 
+    /**
+     * Summarizes the VPR resistance level(s) used during a single sprint.
+     *
+     * Uses the dominant (mode) VPR level when it accounts for >= 70% of the sprint so brief
+     * 1–2s lever transitions entering/exiting a sprint don't create noisy ranges (e.g., showing "4"
+     * rather than "1–4"). If resistance genuinely changed mid-sprint, reports the range of
+     * significant levels (e.g., "3–4").
+     */
+    fun summarizeSprintVprTenths(tenths: List<Int>): Pair<Double?, String?> {
+        val valid = tenths.filter { it > 0 }
+        if (valid.isEmpty()) return null to null
+
+        val counts = valid.groupingBy { it }.eachCount()
+        val (modeTenths, modeCount) = counts.entries
+            .sortedWith(compareByDescending<Map.Entry<Int, Int>> { it.value }.thenByDescending { it.key })
+            .first()
+
+        if (modeCount.toDouble() / valid.size >= 0.70) {
+            val level = modeTenths / 10.0
+            return level to FtmsIndoorBikeParser.formatResistanceValue(level)
+        }
+
+        val minSamples = max(2, (valid.size * 0.15).roundToInt())
+        val significant = counts.filterValues { it >= minSamples }.keys
+            .ifEmpty { counts.keys }
+        val minT = significant.min()
+        val maxT = significant.max()
+        val avgLevel = valid.average() / 10.0
+        val label = if (minT == maxT) {
+            FtmsIndoorBikeParser.formatResistanceValue(minT / 10.0)
+        } else {
+            "${FtmsIndoorBikeParser.formatResistanceValue(minT / 10.0)}–${FtmsIndoorBikeParser.formatResistanceValue(maxT / 10.0)}"
+        }
+        return avgLevel to label
+    }
+
     fun buildRideDetail(
         ride: StravaRideEntity,
-        stream: StravaRideStreamEntity?
+        stream: StravaRideStreamEntity?,
+        resistanceTenths: List<Int> = emptyList()
     ): RideDetailData {
         val times = stream?.let { decodeIntList(it.timeJson) } ?: emptyList()
         val watts = stream?.let { decodeIntList(it.wattsJson) } ?: emptyList()
@@ -471,7 +516,16 @@ object TrainingAnalyticsEngine {
         val hrs = stream?.let { decodeIntList(it.heartRateJson) } ?: emptyList()
 
         val interval = if (watts.isNotEmpty()) {
-            detectRideSprints(ride.rideId, ride.startLocalIso, ride.startEpochMs, times, watts, cadences, hrs)
+            detectRideSprints(
+                rideId = ride.rideId,
+                startLocalIso = ride.startLocalIso,
+                startEpochMs = ride.startEpochMs,
+                times = times,
+                watts = watts,
+                cadences = cadences,
+                heartRates = hrs,
+                resistanceTenths = resistanceTenths
+            )
         } else null
 
         val nonZero = watts.filter { it > 0 }.sorted()
@@ -489,7 +543,8 @@ object TrainingAnalyticsEngine {
                 watts = watts[i],
                 cadence = cadences.getOrNull(i)?.takeIf { it >= 0 },
                 heartRate = hrs.getOrNull(i)?.takeIf { it > 0 },
-                isSprint = inSprint
+                isSprint = inSprint,
+                resistanceLevel = resistanceTenths.getOrNull(i)?.takeIf { it > 0 }?.let { it / 10.0 }
             )
         }
 
@@ -544,7 +599,8 @@ object TrainingAnalyticsEngine {
             cadenceJson = ride.cadenceJson,
             heartRateJson = ride.heartRateJson
         )
-        val base = buildRideDetail(virtualRide, virtualStream)
+        val resistanceTenths = decodeIntList(ride.resistanceTenthsJson)
+        val base = buildRideDetail(virtualRide, virtualStream, resistanceTenths)
         return base.copy(
             ride = base.ride.copy(
                 vprLevelSummary = ride.vprLevelSummary,

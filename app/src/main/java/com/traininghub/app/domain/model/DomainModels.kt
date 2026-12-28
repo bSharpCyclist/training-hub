@@ -61,7 +61,9 @@ data class SprintDetail(
     val avgWatts: Int,
     val peakWatts: Int,
     val avgHr: Int?,
-    val maxHr: Int?
+    val maxHr: Int?,
+    val vprLevel: Double? = null,
+    val vprLabel: String? = null
 )
 
 data class RideIntervalSummary(
@@ -103,7 +105,8 @@ data class RideStreamPoint(
     val watts: Int,
     val cadence: Int?,
     val heartRate: Int?,
-    val isSprint: Boolean
+    val isSprint: Boolean,
+    val resistanceLevel: Double? = null
 )
 
 data class RideDetailData(

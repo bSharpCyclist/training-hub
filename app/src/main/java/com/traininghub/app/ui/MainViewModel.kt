@@ -372,7 +372,8 @@ class MainViewModel(
         val r = detail.ride
         val sprintLines = detail.sprints.joinToString("\n") { sp ->
             val hr = if (sp.avgHr != null) ", HR ${sp.avgHr}/${sp.maxHr ?: "-"} bpm" else ""
-            "Sprint ${sp.index} (${Formatters.mmss(sp.startSec)}, ${sp.durationSec}s): ${sp.avgRpm} rpm avg (min ${sp.minRpm}), ${sp.avgWatts} W avg (peak ${sp.peakWatts} W)$hr"
+            val vpr = sp.vprLabel?.let { ", VPR $it" }.orEmpty()
+            "Sprint ${sp.index} (${Formatters.mmss(sp.startSec)}, ${sp.durationSec}s): ${sp.avgRpm} rpm avg (min ${sp.minRpm}), ${sp.avgWatts} W avg (peak ${sp.peakWatts} W)$vpr$hr"
         }
         val vprNote = r.vprLevelSummary?.let { ", VPR level $it" }.orEmpty()
         _coachPrefill.value = buildString {
