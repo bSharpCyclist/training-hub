@@ -210,3 +210,35 @@ data class HealthConnectExportEntity(
     val hcRecordId: String? = null,
     val hrSampleCount: Int = 0
 )
+
+@Entity(
+    tableName = "local_rides",
+    indices = [Index("startEpochMs")]
+)
+data class LocalRideEntity(
+    @PrimaryKey val rideId: String,         // e.g., "local_ride_<uuid>"
+    val name: String,
+    val deviceAddress: String,
+    val deviceName: String,
+    val startLocalIso: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val movingTimeSec: Int,
+    val distanceMeters: Double,
+    val totalCaloriesKcal: Int? = null,
+    val avgCadenceRpm: Double? = null,
+    val avgWatts: Double? = null,
+    val maxWatts: Int? = null,
+    val avgHr: Int? = null,
+    val maxHr: Int? = null,
+    val hrSource: String = "NONE",          // "BLE_STRAP", "BIKE_FTMS", "NONE"
+    val vprLevelSummary: String? = null,    // e.g., "4.2" or "4–5"
+    val avgVprLevel: Double? = null,
+    val intervalConfigLabel: String? = null,// e.g., "8 × 20s/60s" or "Free Ride"
+    val timeJson: String,                   // JSON IntArray
+    val wattsJson: String,                  // JSON IntArray
+    val cadenceJson: String,                // JSON IntArray (-1 when missing)
+    val heartRateJson: String,              // JSON IntArray (-1 when missing)
+    val resistanceTenthsJson: String = "[]",// JSON IntArray (level * 10; -1 when missing)
+    val isInProgress: Boolean = false
+)

@@ -22,14 +22,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Android Foreground Service (`connectedDevice`) that keeps BLE heart rate streaming alive
- * reliably while the user switches to Hevy or locks the phone screen, displaying live BPM
- * and a one-tap Stop & Save action in an ongoing notification.
- *
- * Designed to be reused directly for Issue #5 (REP Strive Airbike FTMS) live sessions.
+ * Android Foreground Service (`connectedDevice`) that keeps BLE streaming alive reliably
+ * for both lifting HR recordings (Garmin HRM) and live REP Strive Air-Bike FTMS sessions,
+ * displaying live metrics and a one-tap Stop & Save action in an ongoing notification.
  */
 class BleRecordingService : Service() {
 
@@ -41,11 +40,17 @@ class BleRecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as TrainingHubApp
-        val controller = app.hrRecordingController
+        val hrController = app.hrRecordingController
+        val bikeController = app.airBikeRecordingController
 
         when (intent?.action) {
             ACTION_STOP -> {
-                controller.stopRecordingAndSave()
+                if (bikeController.state.value.isRecording) {
+                    bikeController.stopAndSave()
+                }
+                if (hrController.recordingState.value.isRecording) {
+                    hrController.stopRecordingAndSave()
+                }
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
@@ -53,20 +58,28 @@ class BleRecordingService : Service() {
 
             else -> {
                 ensureNotificationChannel()
-                val initial = buildNotification(controller.recordingState.value)
+                val initial = buildNotification(
+                    hrState = hrController.recordingState.value,
+                    bikeState = bikeController.state.value
+                )
                 startForegroundCompat(initial)
-                startObservingState(controller)
+                startObservingState(hrController, bikeController)
                 return START_STICKY
             }
         }
     }
 
-    private fun startObservingState(controller: HrRecordingController) {
+    private fun startObservingState(
+        hrController: HrRecordingController,
+        bikeController: AirBikeRecordingController
+    ) {
         observerJob?.cancel()
         observerJob = serviceScope.launch {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            controller.recordingState.collect { state ->
-                if (!state.isRecording) {
+            combine(hrController.recordingState, bikeController.state) { hr, bike ->
+                hr to bike
+            }.collect { (hrState, bikeState) ->
+                if (!hrState.isRecording && !bikeState.isRecording) {
                     stopForegroundCompat()
                     stopSelf()
                     return@collect
@@ -74,7 +87,7 @@ class BleRecordingService : Service() {
                 val now = System.currentTimeMillis()
                 if (now - lastNotificationUpdateMs >= 900L) {
                     lastNotificationUpdateMs = now
-                    nm.notify(NOTIFICATION_ID, buildNotification(state))
+                    nm.notify(NOTIFICATION_ID, buildNotification(hrState, bikeState))
                 }
             }
         }
@@ -89,7 +102,6 @@ class BleRecordingService : Service() {
         runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
         }.onFailure {
-            // Fallback for older devices or restricted FGS transitions
             startForeground(NOTIFICATION_ID, notification)
         }
     }
@@ -104,10 +116,10 @@ class BleRecordingService : Service() {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "Live Heart Rate Recording",
+                    "Live BLE Workout Recording",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Shows live heart rate from your Garmin BLE strap while recording workouts."
+                    description = "Shows live heart rate and air-bike metrics while recording BLE workouts."
                     setShowBadge(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
@@ -116,7 +128,10 @@ class BleRecordingService : Service() {
         }
     }
 
-    private fun buildNotification(state: HrRecordingState): Notification {
+    private fun buildNotification(
+        hrState: HrRecordingState,
+        bikeState: AirBikeRecordingState
+    ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -137,25 +152,41 @@ class BleRecordingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val deviceLabel = state.deviceName.ifBlank { "Garmin HRM" }
-        val title = when {
-            state.liveBpm != null -> "${state.liveBpm} bpm · $deviceLabel"
-            state.connectionState is BleConnectionState.Reconnecting ->
-                "Reconnecting · $deviceLabel"
-            state.connectionState is BleConnectionState.Connecting ->
-                "Connecting · $deviceLabel"
-            else -> "Recording HR · $deviceLabel"
-        }
+        val title: String
+        val details: String
 
-        val elapsed = Formatters.mmss(state.elapsedSec)
-        val details = buildString {
-            append(elapsed)
-            if (state.avgBpm != null) {
-                append(" · Avg ${state.avgBpm} · Max ${state.maxBpm ?: state.avgBpm} bpm")
-            } else {
-                append(" · Waiting for HR signal...")
+        if (bikeState.isRecording) {
+            val phaseLabel = bikeState.intervalProgress.phaseTitle
+            title = "${bikeState.liveWatts} W · ${bikeState.liveCadenceRpm} rpm · $phaseLabel"
+            details = buildString {
+                append(Formatters.mmss(bikeState.elapsedSec))
+                bikeState.liveHrBpm?.let { append(" · $it bpm") }
+                bikeState.liveResistanceLevel?.let {
+                    append(" · VPR ${FtmsIndoorBikeParser.formatResistanceValue(it)}")
+                }
+                if (bikeState.isPaused) append(" · PAUSED")
             }
-            state.batteryPercent?.let { append(" · $it%") }
+        } else {
+            val deviceLabel = hrState.deviceName.ifBlank { "Garmin HRM" }
+            title = when {
+                hrState.liveBpm != null -> "${hrState.liveBpm} bpm · $deviceLabel"
+                hrState.connectionState is BleConnectionState.Reconnecting ->
+                    "Reconnecting · $deviceLabel"
+                hrState.connectionState is BleConnectionState.Connecting ->
+                    "Connecting · $deviceLabel"
+                else -> "Recording HR · $deviceLabel"
+            }
+
+            val elapsed = Formatters.mmss(hrState.elapsedSec)
+            details = buildString {
+                append(elapsed)
+                if (hrState.avgBpm != null) {
+                    append(" · Avg ${hrState.avgBpm} · Max ${hrState.maxBpm ?: hrState.avgBpm} bpm")
+                } else {
+                    append(" · Waiting for HR signal...")
+                }
+                hrState.batteryPercent?.let { append(" · $it%") }
+            }
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -200,6 +231,15 @@ class BleRecordingService : Service() {
                 action = ACTION_STOP
             }
             runCatching { context.stopService(intent) }
+        }
+
+        fun stopIfIdle(context: Context) {
+            val app = context.applicationContext as? TrainingHubApp ?: return
+            if (!app.hrRecordingController.recordingState.value.isRecording &&
+                !app.airBikeRecordingController.state.value.isRecording
+            ) {
+                stop(context)
+            }
         }
     }
 }

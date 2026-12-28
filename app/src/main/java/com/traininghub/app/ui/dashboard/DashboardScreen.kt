@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryFull
@@ -100,6 +101,8 @@ fun DashboardScreen(
     hasAnyApiConfigured: Boolean,
     savedHrDeviceName: String,
     hasSavedHrDevice: Boolean,
+    hasSavedBikeDevice: Boolean = false,
+    isAirBikeRecording: Boolean = false,
     userMaxHrBpm: Int,
     bleHrStatus: BleHrStatusSnapshot,
     hrRecordingState: HrRecordingState,
@@ -110,6 +113,7 @@ fun DashboardScreen(
     onBlePermissionDenied: (String) -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAirBikeRide: () -> Unit = {},
     onRideClick: (String) -> Unit,
     onAskCoachWorkout: (WorkoutLogRow) -> Unit,
     onShareWorkoutToHealthConnect: (WorkoutLogRow) -> Unit = {},
@@ -199,6 +203,60 @@ fun DashboardScreen(
                 )
             }
 
+            // 0b. Quick Air-Bike Live Ride launcher when bike paired or ride active
+            if (hasSavedBikeDevice || isAirBikeRecording) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isAirBikeRecording) {
+                                ChartPalette.SeriesOrange.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenAirBikeRide)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.DirectionsBike,
+                                contentDescription = null,
+                                tint = ChartPalette.SeriesOrange,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isAirBikeRecording) "Air-Bike Ride in Progress" else "REP Strive Air Bike",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isAirBikeRecording) {
+                                        "Tap to return to live intervals & Watts/RPM display"
+                                    } else {
+                                        "Live Watts, RPM, VPR resistance, HR & interval timer"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(onClick = onOpenAirBikeRide) {
+                                Text(if (isAirBikeRecording) "Open" else "Ride")
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Summary Lede + 28-Day KPIs
             item {
                 SummaryLedeAndKpis(data = data)
@@ -223,7 +281,12 @@ fun DashboardScreen(
 
             // 4. Air-Bike Intervals (Charts + Tappable Rides Table)
             item {
-                AirBikeSection(data = data, onRideClick = onRideClick)
+                AirBikeSection(
+                    data = data,
+                    isAirBikeRecording = isAirBikeRecording,
+                    onOpenAirBikeRide = onOpenAirBikeRide,
+                    onRideClick = onRideClick
+                )
             }
 
             // 4b. Unmatched Standalone BLE HR Recordings (ready to auto-attach on next Hevy sync)
@@ -634,6 +697,8 @@ private fun WeeklyVolumeSection(data: DashboardData) {
 @Composable
 private fun AirBikeSection(
     data: DashboardData,
+    isAirBikeRecording: Boolean = false,
+    onOpenAirBikeRide: () -> Unit = {},
     onRideClick: (String) -> Unit
 ) {
     val rpmSeries = remember(data.rideIntervals) {
@@ -675,7 +740,28 @@ private fun AirBikeSection(
     }
 
     SectionCard {
-        Text("Air-bike intervals", style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Air-bike intervals",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onOpenAirBikeRide,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.DirectionsBike,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (isAirBikeRecording) "Live Ride" else "Start Ride")
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             text = "Auto-detected sprints (8–45s ≥ max(200 W, 1.6× median)). Target 80 rpm; level up at 85 rpm. Tap any ride below for the sprint-by-sprint breakdown.",
@@ -739,6 +825,24 @@ private fun RideRowItem(ride: RideSummaryRow, onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (ride.vprLevelSummary != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "VPR ${ride.vprLevelSummary}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (ride.isLocalBleRide) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "BLE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ChartPalette.SeriesOrange
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
             Row(

@@ -21,6 +21,8 @@ object ChartPalette {
     val SeriesEmerald = Color(0xFF059669)   // Deadlift / Good >= 80 rpm
     val SeriesViolet = Color(0xFF7C3AED)    // Incline bench
     val SeriesRose = Color(0xFFE11D48)      // Heart Rate overlay
+    val SeriesGold = Color(0xFFD97706)      // Air Bike >= 85 rpm level-up pace
+    val SeriesTeal = Color(0xFF0D9488)      // Warm-up phase accent
     val ReferenceLine = Color(0xFF64748B)
     val SprintShade = Color(0x33F97316)
 

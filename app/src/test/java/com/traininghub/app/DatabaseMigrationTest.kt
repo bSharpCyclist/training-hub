@@ -5,6 +5,7 @@ import com.traininghub.app.data.local.HealthConnectDailyEntity
 import com.traininghub.app.data.local.HealthConnectExerciseEntity
 import com.traininghub.app.data.local.HealthConnectExportEntity
 import com.traininghub.app.data.local.HrSessionEntity
+import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.TrainingHubDatabase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,16 +36,19 @@ class DatabaseMigrationTest {
             .map { it.name }
 
     @Test
-    fun `migrations form a contiguous chain from v1 to v4`() {
+    fun `migrations form a contiguous chain from v1 to v5`() {
         val m12 = TrainingHubDatabase.MIGRATION_1_2
         val m23 = TrainingHubDatabase.MIGRATION_2_3
         val m34 = TrainingHubDatabase.MIGRATION_3_4
+        val m45 = TrainingHubDatabase.MIGRATION_4_5
         assertEquals(1, m12.startVersion)
         assertEquals(2, m12.endVersion)
         assertEquals(m12.endVersion, m23.startVersion)
         assertEquals(3, m23.endVersion)
         assertEquals(m23.endVersion, m34.startVersion)
         assertEquals(4, m34.endVersion)
+        assertEquals(m34.endVersion, m45.startVersion)
+        assertEquals(5, m45.endVersion)
     }
 
     @Test
@@ -201,5 +205,67 @@ class DatabaseMigrationTest {
         exportFields.forEach { f ->
             assertTrue("HealthConnectExportEntity field `$f` missing in MIGRATION_3_4", exportSql.contains("`$f`"))
         }
+    }
+
+    @Test
+    fun `MIGRATION_4_5 losslessly creates local_rides table and index matching Room schema`() {
+        val migration = TrainingHubDatabase.MIGRATION_4_5
+        val executedSql = recordMigrationSql(migration)
+
+        assertEquals(
+            "Expected CREATE TABLE + 1 CREATE INDEX statement",
+            2,
+            executedSql.size
+        )
+
+        val joinedUpper = executedSql.joinToString("\n").uppercase()
+        assertFalse("Migration must never DROP tables", joinedUpper.contains("DROP TABLE"))
+        assertFalse("Migration must never DELETE rows", joinedUpper.contains("DELETE FROM"))
+        assertFalse("Migration must never TRUNCATE data", joinedUpper.contains("TRUNCATE"))
+
+        val tableSql = executedSql[0].replace(Regex("\\s+"), " ").trim()
+        assertTrue(tableSql.startsWith("CREATE TABLE IF NOT EXISTS `local_rides` ("))
+        assertTrue(tableSql.contains("PRIMARY KEY(`rideId`)"))
+
+        val expectedCols = listOf(
+            "`rideId` TEXT NOT NULL",
+            "`name` TEXT NOT NULL",
+            "`deviceAddress` TEXT NOT NULL",
+            "`deviceName` TEXT NOT NULL",
+            "`startLocalIso` TEXT NOT NULL",
+            "`startEpochMs` INTEGER NOT NULL",
+            "`endEpochMs` INTEGER NOT NULL",
+            "`movingTimeSec` INTEGER NOT NULL",
+            "`distanceMeters` REAL NOT NULL",
+            "`totalCaloriesKcal` INTEGER",
+            "`avgCadenceRpm` REAL",
+            "`avgWatts` REAL",
+            "`maxWatts` INTEGER",
+            "`avgHr` INTEGER",
+            "`maxHr` INTEGER",
+            "`hrSource` TEXT NOT NULL",
+            "`vprLevelSummary` TEXT",
+            "`avgVprLevel` REAL",
+            "`intervalConfigLabel` TEXT",
+            "`timeJson` TEXT NOT NULL",
+            "`wattsJson` TEXT NOT NULL",
+            "`cadenceJson` TEXT NOT NULL",
+            "`heartRateJson` TEXT NOT NULL",
+            "`resistanceTenthsJson` TEXT NOT NULL",
+            "`isInProgress` INTEGER NOT NULL"
+        )
+        expectedCols.forEach { col ->
+            assertTrue("local_rides missing column: $col", tableSql.contains(col))
+        }
+        val fields = declaredNonStaticFieldNames(LocalRideEntity::class.java)
+        assertEquals(expectedCols.size, fields.size)
+        fields.forEach { f ->
+            assertTrue("LocalRideEntity field `$f` missing in MIGRATION_4_5", tableSql.contains("`$f`"))
+        }
+
+        assertEquals(
+            "CREATE INDEX IF NOT EXISTS `index_local_rides_startEpochMs` ON `local_rides` (`startEpochMs`)",
+            executedSql[1].trim()
+        )
     }
 }

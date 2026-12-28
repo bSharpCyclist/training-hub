@@ -18,7 +18,8 @@ data class ScannedBleDevice(
     val address: String,
     val name: String,
     val rssi: Int,
-    val hasHeartRateService: Boolean = true,
+    val hasHeartRateService: Boolean = false,
+    val hasFtmsService: Boolean = false,
     val lastSeenMs: Long = System.currentTimeMillis()
 )
 
@@ -60,6 +61,50 @@ data class BleHrStatusSnapshot(
     val liveBpm: Int? = null,
     val sensorContactDetected: Boolean? = null,
     val batteryPercent: Int? = null,
+    val lastError: String? = null
+)
+
+data class FtmsResistanceRange(
+    val minLevel: Double,
+    val maxLevel: Double,
+    val increment: Double,
+    val rawMin: Int,
+    val rawMax: Int,
+    val rawIncrement: Int
+)
+
+data class FtmsIndoorBikeData(
+    val flags: Int,
+    val rawHex: String,
+    val instantSpeedKmh: Double? = null,
+    val averageSpeedKmh: Double? = null,
+    val instantCadenceRpm: Double? = null,
+    val averageCadenceRpm: Double? = null,
+    val totalDistanceMeters: Int? = null,
+    val resistanceLevelRaw: Int? = null,
+    val resistanceLevel: Double? = null,
+    val instantPowerWatts: Int? = null,
+    val averagePowerWatts: Int? = null,
+    val totalEnergyKcal: Int? = null,
+    val energyPerHourKcal: Int? = null,
+    val energyPerMinuteKcal: Int? = null,
+    val heartRateBpm: Int? = null,
+    val metabolicEquivalent: Double? = null,
+    val elapsedTimeSec: Int? = null,
+    val remainingTimeSec: Int? = null,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class BleBikeStatusSnapshot(
+    val isScanning: Boolean = false,
+    val scannedDevices: List<ScannedBleDevice> = emptyList(),
+    val connectionState: BleConnectionState = BleConnectionState.Disconnected,
+    val connectedDevice: SavedBleDevice? = null,
+    val liveData: FtmsIndoorBikeData? = null,
+    val resistanceRange: FtmsResistanceRange? = null,
+    val discoveredServiceUuids: List<String> = emptyList(),
+    val packetCount: Long = 0L,
+    val lastPacketMs: Long = 0L,
     val lastError: String? = null
 )
 

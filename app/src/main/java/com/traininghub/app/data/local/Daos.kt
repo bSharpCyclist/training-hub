@@ -259,6 +259,25 @@ interface TrainingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHealthConnectExport(item: HealthConnectExportEntity)
 
+    // --- Direct BLE Air-Bike Rides (local user recordings) ---
+    @Query("SELECT * FROM local_rides ORDER BY startEpochMs DESC")
+    fun observeLocalRides(): Flow<List<LocalRideEntity>>
+
+    @Query("SELECT * FROM local_rides ORDER BY startEpochMs DESC")
+    suspend fun getAllLocalRides(): List<LocalRideEntity>
+
+    @Query("SELECT * FROM local_rides WHERE rideId = :rideId")
+    suspend fun getLocalRide(rideId: String): LocalRideEntity?
+
+    @Query("SELECT * FROM local_rides WHERE isInProgress = 1 ORDER BY startEpochMs DESC")
+    suspend fun getInProgressLocalRides(): List<LocalRideEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocalRide(ride: LocalRideEntity)
+
+    @Query("DELETE FROM local_rides WHERE rideId = :rideId")
+    suspend fun deleteLocalRide(rideId: String)
+
     @Transaction
     suspend fun clearAllTrainingCache() {
         clearWorkoutSets()
@@ -273,6 +292,6 @@ interface TrainingDao {
         clearStravaBikes()
         clearHealthConnectDaily()
         clearHealthConnectExercises()
-        // Note: hr_sessions and hc_exports are local-only user data and are intentionally preserved.
+        // Note: hr_sessions, local_rides, and hc_exports are local-only user data and are intentionally preserved.
     }
 }

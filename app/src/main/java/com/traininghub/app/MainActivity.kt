@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Favorite
@@ -50,6 +51,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.ui.MainViewModel
+import com.traininghub.app.ui.airbike.AirBikeRideScreen
 import com.traininghub.app.ui.coach.CoachScreen
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.DashboardScreen
@@ -70,6 +72,7 @@ private enum class MainTab(val route: String, val label: String, val icon: Image
 
 private const val ROUTE_RIDE_DETAIL = "ride_detail"
 private const val ROUTE_ROUTINE_REVIEW = "routine_review"
+private const val ROUTE_AIRBIKE_RIDE = "airbike_ride"
 
 class MainActivity : ComponentActivity() {
 
@@ -83,6 +86,8 @@ class MainActivity : ComponentActivity() {
             stravaAuth = app.stravaAuth,
             bleManager = app.bleConnectionManager,
             hrRecorder = app.hrRecordingController,
+            bleBikeClient = app.bleBikeClient,
+            airBikeRecorder = app.airBikeRecordingController,
             healthConnectRepo = app.healthConnectRepository
         )
     }
@@ -161,6 +166,8 @@ private fun TrainingHubRoot(
     val settingsState by viewModel.settingsState.collectAsState()
     val bleHrStatus by viewModel.bleHrStatus.collectAsState()
     val hrRecordingState by viewModel.hrRecordingState.collectAsState()
+    val bleBikeStatus by viewModel.bleBikeStatus.collectAsState()
+    val airBikeRecordingState by viewModel.airBikeRecordingState.collectAsState()
     val healthConnectStatus by viewModel.healthConnectStatus.collectAsState()
     val isSyncingHealthConnect by viewModel.isSyncingHealthConnect.collectAsState()
     val sharingHealthConnectKey by viewModel.sharingHealthConnectKey.collectAsState()
@@ -196,7 +203,37 @@ private fun TrainingHubRoot(
         bottomBar = {
             if (showBottomBar) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (hrRecordingState.isRecording && currentRoute != MainTab.Dashboard.route) {
+                    if (airBikeRecordingState.isRecording) {
+                        Surface(
+                            color = ChartPalette.SeriesOrange.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.DirectionsBike,
+                                    contentDescription = null,
+                                    tint = ChartPalette.SeriesOrange,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${airBikeRecordingState.liveWatts} W · ${airBikeRecordingState.liveCadenceRpm} rpm · ${airBikeRecordingState.intervalProgress.phaseTitle} · ${Formatters.mmss(airBikeRecordingState.elapsedSec)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ChartPalette.SeriesOrange,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { navController.navigate(ROUTE_AIRBIKE_RIDE) }) {
+                                    Text("Open", color = ChartPalette.SeriesOrange)
+                                }
+                            }
+                        }
+                    } else if (hrRecordingState.isRecording && currentRoute != MainTab.Dashboard.route) {
                         Surface(
                             color = ChartPalette.SeriesRose.copy(alpha = 0.12f),
                             modifier = Modifier.fillMaxWidth()
@@ -275,6 +312,8 @@ private fun TrainingHubRoot(
                         hasAnyApiConfigured = viewModel.hasAnyApiConfigured(),
                         savedHrDeviceName = settingsState.savedHrDeviceName,
                         hasSavedHrDevice = settingsState.savedHrDeviceAddress.isNotBlank(),
+                        hasSavedBikeDevice = settingsState.savedBikeDeviceAddress.isNotBlank(),
+                        isAirBikeRecording = airBikeRecordingState.isRecording,
                         userMaxHrBpm = settingsState.userMaxHrBpm,
                         bleHrStatus = bleHrStatus,
                         hrRecordingState = hrRecordingState,
@@ -285,6 +324,7 @@ private fun TrainingHubRoot(
                         onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) },
                         onSyncNow = { viewModel.syncNow(forceFull = false) },
                         onOpenSettings = { navigateToTab(MainTab.Settings) },
+                        onOpenAirBikeRide = { navController.navigate(ROUTE_AIRBIKE_RIDE) },
                         onRideClick = { rideId ->
                             viewModel.openRideDetail(rideId)
                             navController.navigate(ROUTE_RIDE_DETAIL)
@@ -302,6 +342,43 @@ private fun TrainingHubRoot(
                     )
                 }
 
+                composable(ROUTE_AIRBIKE_RIDE) {
+                    AirBikeRideScreen(
+                        recordingState = airBikeRecordingState,
+                        bikeStatus = bleBikeStatus,
+                        hrStatus = bleHrStatus,
+                        savedBikeName = settingsState.savedBikeDeviceName,
+                        hasSavedBike = settingsState.savedBikeDeviceAddress.isNotBlank(),
+                        savedHrName = settingsState.savedHrDeviceName,
+                        hasSavedHr = settingsState.savedHrDeviceAddress.isNotBlank(),
+                        userMaxHrBpm = settingsState.userMaxHrBpm,
+                        onBack = { navController.popBackStack() },
+                        onOpenSettings = {
+                            navController.popBackStack()
+                            navigateToTab(MainTab.Settings)
+                        },
+                        onConnectBike = { viewModel.connectSavedBikeDevice() },
+                        onConnectHr = { viewModel.connectSavedHrDevice() },
+                        onUpdateConfig = { viewModel.updateAirBikeConfig(it) },
+                        onSetManualVpr = { viewModel.setAirBikeManualVpr(it) },
+                        onStartRide = { viewModel.startAirBikeRide() },
+                        onTogglePause = { viewModel.toggleAirBikePause() },
+                        onSkipPhase = { viewModel.skipAirBikePhase() },
+                        onAddInterval = { viewModel.addAirBikeInterval() },
+                        onToggleAudioCues = { viewModel.toggleAirBikeAudioCues() },
+                        onFinishRide = { title, discard ->
+                            viewModel.finishAirBikeRide(title, discard) { savedId ->
+                                navController.popBackStack()
+                                if (savedId != null) {
+                                    viewModel.openRideDetail(savedId)
+                                    navController.navigate(ROUTE_RIDE_DETAIL)
+                                }
+                            }
+                        },
+                        onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) }
+                    )
+                }
+
                 composable(ROUTE_RIDE_DETAIL) {
                     val rideId = activeRideDetail?.ride?.rideId
                     RideDetailScreen(
@@ -316,6 +393,11 @@ private fun TrainingHubRoot(
                         },
                         onShareToHealthConnect = { detail ->
                             viewModel.shareRideToHealthConnect(detail)
+                        },
+                        onDeleteLocalRide = { id ->
+                            viewModel.deleteLocalRide(id) {
+                                navController.popBackStack()
+                            }
                         }
                     )
                 }
@@ -392,6 +474,8 @@ private fun TrainingHubRoot(
                         bleHrStatus = bleHrStatus,
                         isHrRecording = hrRecordingState.isRecording,
                         isSyncing = isSyncing,
+                        bleBikeStatus = bleBikeStatus,
+                        isAirBikeRecording = airBikeRecordingState.isRecording,
                         healthConnectStatus = healthConnectStatus,
                         isSyncingHealthConnect = isSyncingHealthConnect,
                         onSaveHevyKey = { viewModel.saveHevyKey(it) },
@@ -415,6 +499,13 @@ private fun TrainingHubRoot(
                         onToggleAutoConnectHr = { viewModel.setAutoConnectHrStrap(it) },
                         onForgetHrDevice = { viewModel.forgetSavedHrDevice() },
                         onSaveMaxHr = { viewModel.saveUserMaxHr(it) },
+                        onStartBikeScan = { ftmsOnly -> viewModel.startBikeScan(ftmsOnly) },
+                        onStopBikeScan = { viewModel.stopBikeScan() },
+                        onSelectBikeDevice = { addr, name -> viewModel.selectAndSaveBikeDevice(addr, name) },
+                        onConnectSavedBike = { viewModel.connectSavedBikeDevice() },
+                        onDisconnectBike = { viewModel.disconnectBikeDevice() },
+                        onToggleAutoConnectBike = { viewModel.setAutoConnectBike(it) },
+                        onForgetBikeDevice = { viewModel.forgetSavedBikeDevice() },
                         onBlePermissionDenied = { viewModel.reportBlePermissionDenied(it) },
                         onHealthConnectPermissionsResult = { granted -> viewModel.onHealthConnectPermissionsResult(granted) },
                         onSyncHealthConnect = { viewModel.syncHealthConnect(forceFull = false) },

@@ -57,7 +57,8 @@ fun RideDetailScreen(
     isSharingToHealthConnect: Boolean = false,
     onBack: () -> Unit,
     onAnalyzeInCoach: (RideDetailData) -> Unit,
-    onShareToHealthConnect: (RideDetailData) -> Unit = {}
+    onShareToHealthConnect: (RideDetailData) -> Unit = {},
+    onDeleteLocalRide: ((String) -> Unit)? = null
 ) {
     var showCadence by remember { mutableStateOf(true) }
     var showHeartRate by remember { mutableStateOf(true) }
@@ -65,7 +66,10 @@ fun RideDetailScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TrainingHubTopBar(
             title = detail?.ride?.name ?: "Ride Breakdown",
-            subtitle = detail?.let { "${Formatters.localIsoDayWithDow(it.ride.startLocalIso)} · ${it.ride.movingMinutes} min" },
+            subtitle = detail?.let { d ->
+                val vpr = d.ride.vprLevelSummary?.let { " · VPR $it" }.orEmpty()
+                "${Formatters.localIsoDayWithDow(d.ride.startLocalIso)} · ${d.ride.movingMinutes} min$vpr"
+            },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -94,23 +98,41 @@ fun RideDetailScreen(
             // Ride summary metrics
             item {
                 val r = detail.ride
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MiniStatCard("Sprints", "${r.sprints ?: 0}", Modifier.weight(1f))
-                    MiniStatCard(
-                        "Avg RPM",
-                        r.sprintRpm?.toString() ?: "—",
-                        Modifier.weight(1f),
-                        highlightGreen = (r.sprintRpm ?: 0) >= TrainingConfig.AIRBIKE_TARGET_RPM
-                    )
-                    MiniStatCard("Avg W", r.sprintWatts?.toString() ?: "—", Modifier.weight(1f))
-                    MiniStatCard(
-                        "HR",
-                        if (r.avgHr != null) "${r.avgHr}/${r.maxHr ?: "—"}" else "—",
-                        Modifier.weight(1.2f)
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MiniStatCard("Sprints", "${r.sprints ?: 0}", Modifier.weight(1f))
+                        MiniStatCard(
+                            "Avg RPM",
+                            r.sprintRpm?.toString() ?: "—",
+                            Modifier.weight(1f),
+                            highlightGreen = (r.sprintRpm ?: 0) >= TrainingConfig.AIRBIKE_TARGET_RPM
+                        )
+                        MiniStatCard("Avg W", r.sprintWatts?.toString() ?: "—", Modifier.weight(1f))
+                        MiniStatCard(
+                            "HR",
+                            if (r.avgHr != null) "${r.avgHr}/${r.maxHr ?: "—"}" else "—",
+                            Modifier.weight(1.2f)
+                        )
+                    }
+                    if (r.vprLevelSummary != null || r.totalCaloriesKcal != null || r.distanceMeters != null || r.isLocalBleRide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (r.vprLevelSummary != null) {
+                                MiniStatCard("VPR Level", r.vprLevelSummary, Modifier.weight(1f))
+                            }
+                            if (r.distanceMeters != null && r.distanceMeters > 0.0) {
+                                MiniStatCard("Distance", "${"%.2f".format(r.distanceMeters / 1609.344)} mi", Modifier.weight(1f))
+                            }
+                            if (r.totalCaloriesKcal != null) {
+                                MiniStatCard("Calories", "${r.totalCaloriesKcal} kcal", Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -215,6 +237,14 @@ fun RideDetailScreen(
                             if (isSharedToHealthConnect) "Shared to Google Health (Update)"
                             else "Share Ride to Google Health"
                         )
+                    }
+                    if (detail.ride.isLocalBleRide && onDeleteLocalRide != null) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { onDeleteLocalRide(detail.ride.rideId) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Delete Local BLE Ride", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
