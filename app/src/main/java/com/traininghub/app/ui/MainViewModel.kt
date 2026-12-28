@@ -5,6 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.backup.BackupEnvelope
+import com.traininghub.app.data.backup.BackupPreview
+import com.traininghub.app.data.backup.BackupRepository
+import com.traininghub.app.data.backup.RestoreMode
 import com.traininghub.app.data.ble.AirBikeIntervalConfig
 import com.traininghub.app.data.ble.AirBikeRecordingController
 import com.traininghub.app.data.ble.AirBikeRecordingState
@@ -51,7 +55,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
+
+data class BackupUiState(
+    val isBusy: Boolean = false,
+    val busyMessage: String? = null,
+    val pendingPreview: BackupPreview? = null,
+    val restoreError: String? = null
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
@@ -64,7 +76,8 @@ class MainViewModel(
     private val hrRecorder: HrRecordingController,
     private val bleBikeClient: BleBikeClient,
     private val airBikeRecorder: AirBikeRecordingController,
-    private val healthConnectRepo: HealthConnectRepository
+    private val healthConnectRepo: HealthConnectRepository,
+    private val backupRepo: BackupRepository
 ) : ViewModel() {
 
     private val _activeThreadId = MutableStateFlow("main_coach_thread")
@@ -85,6 +98,10 @@ class MainViewModel(
 
     private val _sharingHealthConnectKey = MutableStateFlow<String?>(null)
     val sharingHealthConnectKey: StateFlow<String?> = _sharingHealthConnectKey.asStateFlow()
+
+    private val _backupUiState = MutableStateFlow(BackupUiState())
+    val backupUiState: StateFlow<BackupUiState> = _backupUiState.asStateFlow()
+    private var pendingRestoreEnvelope: BackupEnvelope? = null
 
     val coachThreads: StateFlow<List<CoachThreadEntity>> = dao.observeCoachThreads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -206,13 +223,15 @@ class MainViewModel(
                 dao.observeHrSessions(),
                 dao.observeLocalRides(),
                 dao.observeHealthConnectDaily(),
-                dao.observeHealthConnectExercises()
-            ) { hrSessions, localRides, hcDaily, hcExercises ->
+                dao.observeHealthConnectExercises(),
+                dao.observeCoachThreads()
+            ) { hrSessions, localRides, hcDaily, hcExercises, threads ->
                 LocalCounts(
                     hrSessions = hrSessions.count { !it.isInProgress },
                     localRides = localRides.count { !it.isInProgress },
                     hcDays = hcDaily.size,
-                    hcExercises = hcExercises.size
+                    hcExercises = hcExercises.size,
+                    coachThreads = threads.size
                 )
             }
             combine(cloudCounts, localCounts) { (wCount, rCount, rest), local ->
@@ -226,6 +245,7 @@ class MainViewModel(
                     localRides = local.localRides,
                     hcDays = local.hcDays,
                     hcExercises = local.hcExercises,
+                    coachThreads = local.coachThreads,
                     bikes = bikes
                 )
             }.collect { counts ->
@@ -239,6 +259,7 @@ class MainViewModel(
                         cachedLocalRideCount = counts.localRides,
                         cachedHealthConnectDays = counts.hcDays,
                         cachedHealthConnectExercises = counts.hcExercises,
+                        cachedCoachThreadCount = counts.coachThreads,
                         bikes = counts.bikes,
                         selectedBikeGearId = credentials.stravaBikeGearId,
                         selectedBikeGearName = credentials.stravaBikeGearName,
@@ -251,7 +272,9 @@ class MainViewModel(
                         savedBikeDeviceName = credentials.savedBikeDeviceName,
                         autoConnectBike = credentials.autoConnectBike,
                         lastSyncEpochMs = credentials.lastSyncEpochMs,
-                        lastSyncSummary = credentials.lastSyncSummary
+                        lastSyncSummary = credentials.lastSyncSummary,
+                        lastBackupEpochMs = credentials.lastBackupEpochMs,
+                        lastBackupSummary = credentials.lastBackupSummary
                     )
                 }
             }
@@ -281,6 +304,8 @@ class MainViewModel(
         autoConnectBike = credentials.autoConnectBike,
         lastSyncEpochMs = credentials.lastSyncEpochMs,
         lastSyncSummary = credentials.lastSyncSummary,
+        lastBackupEpochMs = credentials.lastBackupEpochMs,
+        lastBackupSummary = credentials.lastBackupSummary,
         statusBanner = banner
     )
 
@@ -1051,6 +1076,206 @@ class MainViewModel(
         }
     }
 
+    // --- Backup & Restore (Issue #9 Phase 1) ---
+
+    fun defaultBackupFileName(): String = backupRepo.defaultBackupFileName()
+
+    private fun isRecordingActive(): Boolean =
+        hrRecorder.recordingState.value.isRecording || airBikeRecorder.state.value.isRecording
+
+    fun exportBackupToUri(
+        uri: Uri,
+        includeCredentials: Boolean,
+        passphrase: String?
+    ) {
+        if (_backupUiState.value.isBusy) return
+        if (isRecordingActive()) {
+            _settingsState.update {
+                it.copy(statusBanner = "Stop your active BLE recording before exporting a backup.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _backupUiState.value = BackupUiState(isBusy = true, busyMessage = "Exporting backup...")
+            val res = backupRepo.exportToUri(uri, includeCredentials, passphrase)
+            _backupUiState.value = BackupUiState()
+            res.onSuccess { exported ->
+                val summary = exported.toSummaryString()
+                val msg = "Backup saved: $summary"
+                _syncBanner.value = msg
+                _settingsState.update {
+                    it.copy(
+                        lastBackupEpochMs = credentials.lastBackupEpochMs,
+                        lastBackupSummary = credentials.lastBackupSummary,
+                        statusBanner = msg
+                    )
+                }
+            }.onFailure { err ->
+                val msg = "Backup export failed: ${err.message ?: err.javaClass.simpleName}"
+                _settingsState.update { it.copy(statusBanner = msg) }
+            }
+        }
+    }
+
+    fun exportBackupToShare(
+        includeCredentials: Boolean,
+        passphrase: String?,
+        onShareFileReady: (File) -> Unit
+    ) {
+        if (_backupUiState.value.isBusy) return
+        if (isRecordingActive()) {
+            _settingsState.update {
+                it.copy(statusBanner = "Stop your active BLE recording before exporting a backup.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _backupUiState.value = BackupUiState(isBusy = true, busyMessage = "Preparing backup archive...")
+            val res = backupRepo.exportToShareFile(includeCredentials, passphrase)
+            _backupUiState.value = BackupUiState()
+            res.onSuccess { (file, exported) ->
+                val msg = "Backup ready to share: ${exported.toSummaryString()}"
+                _settingsState.update {
+                    it.copy(
+                        lastBackupEpochMs = credentials.lastBackupEpochMs,
+                        lastBackupSummary = credentials.lastBackupSummary,
+                        statusBanner = msg
+                    )
+                }
+                onShareFileReady(file)
+            }.onFailure { err ->
+                val msg = "Backup share failed: ${err.message ?: err.javaClass.simpleName}"
+                _settingsState.update { it.copy(statusBanner = msg) }
+            }
+        }
+    }
+
+    fun inspectBackupUri(uri: Uri) {
+        if (_backupUiState.value.isBusy) return
+        if (isRecordingActive()) {
+            _settingsState.update {
+                it.copy(statusBanner = "Stop your active BLE recording before restoring a backup.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _backupUiState.value = BackupUiState(isBusy = true, busyMessage = "Inspecting backup file...")
+            val res = backupRepo.inspectBackupUri(uri)
+            res.onSuccess { (preview, envelope) ->
+                pendingRestoreEnvelope = envelope
+                _backupUiState.value = BackupUiState(
+                    isBusy = false,
+                    pendingPreview = preview,
+                    restoreError = null
+                )
+            }.onFailure { err ->
+                pendingRestoreEnvelope = null
+                _backupUiState.value = BackupUiState()
+                _settingsState.update {
+                    it.copy(statusBanner = "Could not read backup: ${err.message ?: "Invalid backup file"}")
+                }
+            }
+        }
+    }
+
+    fun dismissRestorePreview() {
+        if (_backupUiState.value.isBusy) return
+        pendingRestoreEnvelope = null
+        _backupUiState.value = BackupUiState()
+    }
+
+    fun clearRestoreError() {
+        if (_backupUiState.value.restoreError != null) {
+            _backupUiState.update { it.copy(restoreError = null) }
+        }
+    }
+
+    fun confirmRestoreBackup(
+        mode: RestoreMode,
+        restorePreferences: Boolean,
+        restoreCredentials: Boolean,
+        passphrase: String?
+    ) {
+        val envelope = pendingRestoreEnvelope ?: return
+        if (_backupUiState.value.isBusy) return
+        if (isRecordingActive()) {
+            _backupUiState.update {
+                it.copy(restoreError = "Stop your active BLE recording before restoring.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _backupUiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = if (mode == RestoreMode.MERGE) "Merging backup..." else "Restoring backup...",
+                    restoreError = null
+                )
+            }
+            val res = backupRepo.restoreFromEnvelope(
+                envelope = envelope,
+                mode = mode,
+                restorePreferences = restorePreferences,
+                restoreCredentials = restoreCredentials,
+                passphrase = passphrase
+            )
+            res.onSuccess { restored ->
+                pendingRestoreEnvelope = null
+                _backupUiState.value = BackupUiState()
+
+                // Refresh all in-memory ViewModel / controller state from newly restored store & DB
+                _userMaxHrBpm.value = credentials.userMaxHrBpm
+                airBikeRecorder.reloadSavedConfig()
+                healthConnectRepo.refreshStatus()
+                val latestThread = withContext(Dispatchers.IO) {
+                    dao.getAllCoachThreads().firstOrNull()
+                }
+                if (latestThread != null) {
+                    _activeThreadId.value = latestThread.id
+                }
+
+                val msg = restored.toSummaryString()
+                _syncBanner.value = msg
+                _settingsState.update { cur ->
+                    cur.copy(
+                        hevyApiKey = credentials.hevyApiKey,
+                        stravaClientId = credentials.stravaClientId,
+                        stravaClientSecret = credentials.stravaClientSecret,
+                        isStravaConnected = credentials.isStravaConnected,
+                        stravaAthleteName = credentials.stravaAthleteName,
+                        selectedBikeGearId = credentials.stravaBikeGearId,
+                        selectedBikeGearName = credentials.stravaBikeGearName,
+                        geminiApiKey = credentials.geminiApiKey,
+                        geminiModel = credentials.geminiModel,
+                        athleteNotes = credentials.athleteNotes,
+                        savedHrDeviceAddress = credentials.savedHrDeviceAddress,
+                        savedHrDeviceName = credentials.savedHrDeviceName,
+                        savedHrBatteryPercent = credentials.savedHrBatteryPercent,
+                        autoConnectHrStrap = credentials.autoConnectHrStrap,
+                        userMaxHrBpm = credentials.userMaxHrBpm,
+                        savedBikeDeviceAddress = credentials.savedBikeDeviceAddress,
+                        savedBikeDeviceName = credentials.savedBikeDeviceName,
+                        autoConnectBike = credentials.autoConnectBike,
+                        lastSyncEpochMs = credentials.lastSyncEpochMs,
+                        lastSyncSummary = credentials.lastSyncSummary,
+                        lastBackupEpochMs = credentials.lastBackupEpochMs,
+                        lastBackupSummary = credentials.lastBackupSummary,
+                        statusBanner = msg
+                    )
+                }
+            }.onFailure { err ->
+                // Keep preview dialog open so user can retry passphrase without re-picking file
+                _backupUiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        restoreError = err.message ?: "Restore failed."
+                    )
+                }
+            }
+        }
+    }
+
     fun clearLocalCache() {
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllTrainingCache()
@@ -1087,7 +1312,8 @@ class MainViewModel(
         val hrSessions: Int,
         val localRides: Int,
         val hcDays: Int,
-        val hcExercises: Int
+        val hcExercises: Int,
+        val coachThreads: Int
     )
 
     private data class SettingsCountsSnapshot(
@@ -1099,6 +1325,7 @@ class MainViewModel(
         val localRides: Int,
         val hcDays: Int,
         val hcExercises: Int,
+        val coachThreads: Int,
         val bikes: List<com.traininghub.app.data.local.StravaBikeEntity>
     )
 
@@ -1112,7 +1339,8 @@ class MainViewModel(
         private val hrRecorder: HrRecordingController,
         private val bleBikeClient: BleBikeClient,
         private val airBikeRecorder: AirBikeRecordingController,
-        private val healthConnectRepo: HealthConnectRepository
+        private val healthConnectRepo: HealthConnectRepository,
+        private val backupRepo: BackupRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1126,7 +1354,8 @@ class MainViewModel(
                 hrRecorder = hrRecorder,
                 bleBikeClient = bleBikeClient,
                 airBikeRecorder = airBikeRecorder,
-                healthConnectRepo = healthConnectRepo
+                healthConnectRepo = healthConnectRepo,
+                backupRepo = backupRepo
             ) as T
         }
     }

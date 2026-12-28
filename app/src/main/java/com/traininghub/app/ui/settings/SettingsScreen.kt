@@ -1,6 +1,7 @@
 package com.traininghub.app.ui.settings
 
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,9 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
@@ -28,14 +31,19 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -47,11 +55,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +77,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
 import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.backup.BackupPreview
+import com.traininghub.app.data.backup.BackupRepository
+import com.traininghub.app.data.backup.MIN_BACKUP_PASSPHRASE_LENGTH
+import com.traininghub.app.data.backup.RestoreMode
 import com.traininghub.app.data.ble.BleBikeStatusSnapshot
 import com.traininghub.app.data.ble.BleConnectionState
 import com.traininghub.app.data.ble.BleHrStatusSnapshot
@@ -76,6 +90,7 @@ import com.traininghub.app.data.healthconnect.HealthConnectAvailability
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.healthconnect.HealthConnectStatus
 import com.traininghub.app.data.local.StravaBikeEntity
+import com.traininghub.app.ui.BackupUiState
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.SectionCard
 import com.traininghub.app.ui.theme.ChartPalette
@@ -103,6 +118,8 @@ data class SettingsUiState(
     val autoConnectBike: Boolean = true,
     val lastSyncEpochMs: Long = 0L,
     val lastSyncSummary: String = "",
+    val lastBackupEpochMs: Long = 0L,
+    val lastBackupSummary: String = "",
     val cachedWorkoutCount: Int = 0,
     val cachedRideCount: Int = 0,
     val cachedStreamCount: Int = 0,
@@ -111,6 +128,7 @@ data class SettingsUiState(
     val cachedLocalRideCount: Int = 0,
     val cachedHealthConnectDays: Int = 0,
     val cachedHealthConnectExercises: Int = 0,
+    val cachedCoachThreadCount: Int = 0,
     val statusBanner: String? = null
 )
 
@@ -125,6 +143,7 @@ fun SettingsScreen(
     isAirBikeRecording: Boolean = false,
     healthConnectStatus: HealthConnectStatus = HealthConnectStatus(),
     isSyncingHealthConnect: Boolean = false,
+    backupUiState: BackupUiState = BackupUiState(),
     onSaveHevyKey: (String) -> Unit,
     onTestHevy: (String) -> Unit,
     onSaveStravaCredentials: (clientId: String, clientSecret: String) -> Unit,
@@ -153,6 +172,13 @@ fun SettingsScreen(
     onSyncHealthConnect: () -> Unit = {},
     onToggleHealthConnectAutoShare: (Boolean) -> Unit = {},
     onOpenHealthConnectSettings: () -> Unit = {},
+    onDefaultBackupFileName: () -> String = { "training-hub-backup.json.gz" },
+    onExportBackupToUri: (uri: Uri, includeCredentials: Boolean, passphrase: String?) -> Unit = { _, _, _ -> },
+    onExportBackupToShare: (includeCredentials: Boolean, passphrase: String?) -> Unit = { _, _ -> },
+    onInspectBackupUri: (uri: Uri) -> Unit = {},
+    onConfirmRestoreBackup: (mode: RestoreMode, restorePreferences: Boolean, restoreCredentials: Boolean, passphrase: String?) -> Unit = { _, _, _, _ -> },
+    onClearRestoreError: () -> Unit = {},
+    onDismissRestorePreview: () -> Unit = {},
     onSyncNow: (forceFull: Boolean) -> Unit,
     onClearCache: () -> Unit
 ) {
@@ -176,6 +202,31 @@ fun SettingsScreen(
     var showDevicePicker by remember { mutableStateOf(false) }
     var showBikePicker by remember { mutableStateOf(false) }
     var pendingBleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    // Backup & Restore dialog/SAF state
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingExportIncludeCreds by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(BackupRepository.MIME_GZIP)
+    ) { uri ->
+        val includeCreds = pendingExportIncludeCreds
+        val pass = pendingExportPassphrase
+        pendingExportIncludeCreds = false
+        pendingExportPassphrase = null
+        if (uri != null) {
+            onExportBackupToUri(uri, includeCreds, pass)
+        }
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onInspectBackupUri(uri)
+        }
+    }
 
     val blePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -1372,7 +1423,629 @@ fun SettingsScreen(
                 }
             }
 
+            // 8. Backup & Restore (Google Drive & Portable Export)
+            item {
+                val recordingActive = isHrRecording || isAirBikeRecording
+                val controlsEnabled = !backupUiState.isBusy && !isSyncing && !recordingActive
+                val lastBackupLabel = if (state.lastBackupEpochMs > 0L) {
+                    Formatters.syncTimestamp(state.lastBackupEpochMs)
+                } else {
+                    "Never backed up"
+                }
+
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.CloudUpload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "8. Backup & Restore",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Export a compressed snapshot (.json.gz) of all workouts, BLE rides, 1 Hz HR streams, Coach chats, Health Connect history, and settings directly to Google Drive, local storage, or Quick Share to a tablet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Last backup: $lastBackupLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (state.lastBackupSummary.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = state.lastBackupSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "On this device: ${state.cachedWorkoutCount} workouts · ${state.cachedLocalRideCount} BLE rides · ${state.cachedRideCount} Strava rides · ${state.cachedHrSessionCount} HR sessions · ${state.cachedCoachThreadCount} Coach chats · ${state.cachedHealthConnectDays} HC days",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (recordingActive) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Finish or stop your active BLE recording before exporting or restoring a backup.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    if (backupUiState.isBusy && !backupUiState.busyMessage.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = backupUiState.busyMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { showExportDialog = true },
+                            enabled = controlsEnabled
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export Backup")
+                        }
+                        OutlinedButton(
+                            onClick = { openBackupLauncher.launch(arrayOf("*/*")) },
+                            enabled = controlsEnabled
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Tip: Pick Google Drive in the file picker to save/open backups across your phone and tablet, or use Quick Share to transfer directly between devices. Backups exclude API keys unless you opt in with a passphrase.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             item { Spacer(Modifier.height(24.dp)) }
         }
     }
+
+    if (showExportDialog) {
+        val hasAnySavedSecrets = state.hevyApiKey.isNotBlank() ||
+            state.geminiApiKey.isNotBlank() ||
+            state.stravaClientId.isNotBlank() ||
+            state.stravaClientSecret.isNotBlank() ||
+            state.isStravaConnected
+
+        ExportBackupDialog(
+            hasAnySavedSecrets = hasAnySavedSecrets,
+            onDismiss = { showExportDialog = false },
+            onSaveToDriveOrFiles = { includeCreds, passphrase ->
+                showExportDialog = false
+                pendingExportIncludeCreds = includeCreds
+                pendingExportPassphrase = passphrase
+                createBackupLauncher.launch(onDefaultBackupFileName())
+            },
+            onQuickShare = { includeCreds, passphrase ->
+                showExportDialog = false
+                onExportBackupToShare(includeCreds, passphrase)
+            }
+        )
+    }
+
+    val preview = backupUiState.pendingPreview
+    if (preview != null) {
+        val hasLocalDataOnDevice = state.cachedWorkoutCount > 0 ||
+            state.cachedLocalRideCount > 0 ||
+            state.cachedRideCount > 0 ||
+            state.cachedHrSessionCount > 0 ||
+            state.cachedCoachThreadCount > 0
+
+        RestoreBackupDialog(
+            preview = preview,
+            defaultMode = if (hasLocalDataOnDevice) RestoreMode.MERGE else RestoreMode.REPLACE,
+            isBusy = backupUiState.isBusy,
+            errorMessage = backupUiState.restoreError,
+            onClearError = onClearRestoreError,
+            onDismiss = onDismissRestorePreview,
+            onConfirm = { mode, restorePrefs, restoreCreds, passphrase ->
+                onConfirmRestoreBackup(mode, restorePrefs, restoreCreds, passphrase)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ExportBackupDialog(
+    hasAnySavedSecrets: Boolean,
+    onDismiss: () -> Unit,
+    onSaveToDriveOrFiles: (includeCredentials: Boolean, passphrase: String?) -> Unit,
+    onQuickShare: (includeCredentials: Boolean, passphrase: String?) -> Unit
+) {
+    var includeCredentials by remember { mutableStateOf(false) }
+    var passphrase by remember { mutableStateOf("") }
+    var confirmPassphrase by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+
+    val passphraseValid = !includeCredentials ||
+        (passphrase.length >= MIN_BACKUP_PASSPHRASE_LENGTH && passphrase == confirmPassphrase)
+    val validationHint = when {
+        !includeCredentials -> null
+        passphrase.isEmpty() -> "Enter a passphrase (at least $MIN_BACKUP_PASSPHRASE_LENGTH characters)."
+        passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH ->
+            "Passphrase must be at least $MIN_BACKUP_PASSPHRASE_LENGTH characters."
+        confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase ->
+            "Passphrases do not match."
+        confirmPassphrase.isEmpty() -> "Confirm your passphrase to continue."
+        else -> null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export Training Hub Backup") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Exports all 17 local database tables (workouts, sets, routines, exercise templates, BLE air-bike rides, Strava rides/streams, 1 Hz HR recordings, Coach threads, Health Connect history) plus your app & BLE settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Include API keys & Strava login",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Text(
+                            text = if (hasAnySavedSecrets) {
+                                "Optional. Encrypts Hevy, Gemini & Strava credentials with AES-256-GCM so a new phone or tablet works immediately."
+                            } else {
+                                "No API keys configured on this device yet."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = includeCredentials,
+                        enabled = hasAnySavedSecrets,
+                        onCheckedChange = { includeCredentials = it }
+                    )
+                }
+
+                if (includeCredentials) {
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Encryption Passphrase") },
+                        singleLine = true,
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                Icon(
+                                    imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPassphrase,
+                        onValueChange = { confirmPassphrase = it },
+                        label = { Text("Confirm Passphrase") },
+                        singleLine = true,
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (validationHint != null) {
+                        Text(
+                            text = validationHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onSaveToDriveOrFiles(
+                                includeCredentials,
+                                passphrase.takeIf { includeCredentials }
+                            )
+                        },
+                        enabled = passphraseValid,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save to Google Drive / Files")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onQuickShare(
+                                includeCredentials,
+                                passphrase.takeIf { includeCredentials }
+                            )
+                        },
+                        enabled = passphraseValid,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Quick Share / Send to Tablet")
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun RestoreBackupDialog(
+    preview: BackupPreview,
+    defaultMode: RestoreMode,
+    isBusy: Boolean,
+    errorMessage: String?,
+    onClearError: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (mode: RestoreMode, restorePreferences: Boolean, restoreCredentials: Boolean, passphrase: String?) -> Unit
+) {
+    var selectedMode by remember(preview) { mutableStateOf(defaultMode) }
+    var restorePreferences by remember(preview) { mutableStateOf(true) }
+    var restoreCredentials by remember(preview) { mutableStateOf(preview.hasEncryptedCredentials) }
+    var passphrase by remember(preview) { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+
+    val scrollState = rememberScrollState()
+    val hasError = !errorMessage.isNullOrBlank()
+
+    LaunchedEffect(errorMessage) {
+        if (!errorMessage.isNullOrBlank()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    val canSubmit = !isBusy && (!preview.hasEncryptedCredentials || !restoreCredentials || passphrase.isNotEmpty())
+
+    AlertDialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        title = { Text("Restore Backup") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Pinned outside the scroll viewport so wrong-passphrase errors are always visible
+                if (hasError) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = preview.sourceFileName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "From ${preview.deviceLabel} · ${Formatters.syncTimestamp(preview.exportedAtEpochMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "App v${preview.appVersionName} · DB schema v${preview.dbSchemaVersion}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = buildString {
+                                    append("${preview.workoutCount} workouts (${preview.setCount} sets)")
+                                    append(" · ${preview.routineCount} routines")
+                                    append(" · ${preview.templateCount} exercises\n")
+                                    append("${preview.localRideCount} BLE rides · ${preview.stravaRideCount} Strava rides (${preview.stravaStreamCount} streams)\n")
+                                    append("${preview.hrSessionCount} BLE HR sessions · ${preview.coachThreadCount} Coach chats (${preview.coachMessageCount} msgs)\n")
+                                    append("${preview.hcDailyCount} HC recovery days · ${preview.hcExerciseCount} HC activities")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (preview.isNewerSchemaWarning) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "This backup was created by a newer database schema (v${preview.dbSchemaVersion}). Updating Training Hub first is recommended so newer fields aren't skipped.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Restore Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isBusy) { selectedMode = RestoreMode.MERGE },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedMode == RestoreMode.MERGE,
+                            onClick = { if (!isBusy) selectedMode = RestoreMode.MERGE }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Merge with this device",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Best for phone ↔ tablet. Imports everything from the backup while keeping existing local rides, HR sessions, and Coach chats on this device.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isBusy) { selectedMode = RestoreMode.REPLACE },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedMode == RestoreMode.REPLACE,
+                            onClick = { if (!isBusy) selectedMode = RestoreMode.REPLACE }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Replace all local data",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Best for a fresh device or full rollback. Clears local database tables and restores the exact backup snapshot.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Restore settings & paired BLE devices",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Athlete notes, Max HR, Gemini model, Air-Bike intervals, and saved BLE strap/bike addresses.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = restorePreferences,
+                            enabled = !isBusy,
+                            onCheckedChange = { restorePreferences = it }
+                        )
+                    }
+
+                    if (preview.hasEncryptedCredentials) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Restore encrypted API keys & Strava login",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Decrypts keys in memory and re-encrypts them under this device's Android Keystore.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = restoreCredentials,
+                                enabled = !isBusy,
+                                onCheckedChange = {
+                                    restoreCredentials = it
+                                    onClearError()
+                                }
+                            )
+                        }
+
+                        if (restoreCredentials) {
+                            OutlinedTextField(
+                                value = passphrase,
+                                onValueChange = {
+                                    passphrase = it
+                                    if (hasError) onClearError()
+                                },
+                                label = { Text("Backup Passphrase") },
+                                singleLine = true,
+                                enabled = !isBusy,
+                                isError = hasError,
+                                supportingText = if (hasError) {
+                                    {
+                                        Text(
+                                            text = errorMessage.orEmpty(),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                        Icon(
+                                            imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "This backup does not include API keys (your existing keys on this device won't be changed).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        selectedMode,
+                        restorePreferences,
+                        preview.hasEncryptedCredentials && restoreCredentials,
+                        passphrase.takeIf { preview.hasEncryptedCredentials && restoreCredentials }
+                    )
+                },
+                enabled = canSubmit
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Restoring...")
+                } else {
+                    Text(if (selectedMode == RestoreMode.MERGE) "Merge Backup" else "Replace & Restore")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isBusy
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }

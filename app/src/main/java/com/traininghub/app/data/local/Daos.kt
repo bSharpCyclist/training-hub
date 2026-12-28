@@ -136,6 +136,9 @@ interface TrainingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStravaRideStream(stream: StravaRideStreamEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStravaRideStreams(streams: List<StravaRideStreamEntity>)
+
     @Query("SELECT * FROM strava_lift_hr ORDER BY startEpochMs DESC")
     fun observeStravaLiftHr(): Flow<List<StravaLiftHrEntity>>
 
@@ -179,11 +182,17 @@ interface TrainingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCoachThread(thread: CoachThreadEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCoachThreads(threads: List<CoachThreadEntity>)
+
     @Query("UPDATE coach_threads SET title = :title, updatedAtMs = :updatedAtMs WHERE id = :threadId")
     suspend fun renameCoachThread(threadId: String, title: String, updatedAtMs: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM coach_threads WHERE id = :threadId")
     suspend fun deleteCoachThread(threadId: String)
+
+    @Query("DELETE FROM coach_threads")
+    suspend fun clearAllCoachThreads()
 
     @Query("SELECT * FROM coach_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC, id ASC")
     fun observeCoachMessages(threadId: String): Flow<List<CoachMessageEntity>>
@@ -191,11 +200,20 @@ interface TrainingDao {
     @Query("SELECT * FROM coach_messages WHERE threadId = :threadId ORDER BY createdAtMs ASC, id ASC")
     suspend fun getCoachMessages(threadId: String): List<CoachMessageEntity>
 
+    @Query("SELECT * FROM coach_messages ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getAllCoachMessages(): List<CoachMessageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCoachMessage(message: CoachMessageEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCoachMessages(messages: List<CoachMessageEntity>)
+
     @Query("DELETE FROM coach_messages WHERE threadId = :threadId")
     suspend fun clearCoachThread(threadId: String)
+
+    @Query("DELETE FROM coach_messages")
+    suspend fun clearAllCoachMessages()
 
     @Transaction
     suspend fun deleteCoachThreadAndMessages(threadId: String) {
@@ -219,11 +237,17 @@ interface TrainingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHrSession(session: HrSessionEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHrSessions(sessions: List<HrSessionEntity>)
+
     @Query("UPDATE hr_sessions SET linkedWorkoutId = :workoutId WHERE id = :sessionId")
     suspend fun linkHrSessionToWorkout(sessionId: String, workoutId: String?)
 
     @Query("DELETE FROM hr_sessions WHERE id = :sessionId")
     suspend fun deleteHrSession(sessionId: String)
+
+    @Query("DELETE FROM hr_sessions")
+    suspend fun clearAllHrSessions()
 
     // --- Android Health Connect (Google Health / Fitbit local cache & export log) ---
     @Query("SELECT * FROM hc_daily_metrics ORDER BY date DESC")
@@ -259,6 +283,12 @@ interface TrainingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHealthConnectExport(item: HealthConnectExportEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHealthConnectExports(items: List<HealthConnectExportEntity>)
+
+    @Query("DELETE FROM hc_exports")
+    suspend fun clearAllHealthConnectExports()
+
     // --- Direct BLE Air-Bike Rides (local user recordings) ---
     @Query("SELECT * FROM local_rides ORDER BY startEpochMs DESC")
     fun observeLocalRides(): Flow<List<LocalRideEntity>>
@@ -275,8 +305,14 @@ interface TrainingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLocalRide(ride: LocalRideEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocalRides(rides: List<LocalRideEntity>)
+
     @Query("DELETE FROM local_rides WHERE rideId = :rideId")
     suspend fun deleteLocalRide(rideId: String)
+
+    @Query("DELETE FROM local_rides")
+    suspend fun clearAllLocalRides()
 
     @Transaction
     suspend fun clearAllTrainingCache() {
@@ -293,5 +329,18 @@ interface TrainingDao {
         clearHealthConnectDaily()
         clearHealthConnectExercises()
         // Note: hr_sessions, local_rides, and hc_exports are local-only user data and are intentionally preserved.
+    }
+
+    /**
+     * Used exclusively by user-confirmed Replace-All backup restore inside a transaction.
+     */
+    @Transaction
+    suspend fun clearAllTablesForRestore() {
+        clearAllTrainingCache()
+        clearAllCoachMessages()
+        clearAllCoachThreads()
+        clearAllHrSessions()
+        clearAllHealthConnectExports()
+        clearAllLocalRides()
     }
 }

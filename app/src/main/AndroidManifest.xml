@@ -108,5 +108,16 @@
             android:name=".data.ble.BleRecordingService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Scoped FileProvider for Quick Share / Nearby Share portable backup archives -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

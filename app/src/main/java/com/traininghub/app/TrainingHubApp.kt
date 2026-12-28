@@ -1,6 +1,7 @@
 package com.traininghub.app
 
 import android.app.Application
+import com.traininghub.app.data.backup.BackupRepository
 import com.traininghub.app.data.ble.AirBikeRecordingController
 import com.traininghub.app.data.ble.BleBikeClient
 import com.traininghub.app.data.ble.BleConnectionManager
@@ -33,6 +34,8 @@ class TrainingHubApp : Application() {
     lateinit var airBikeRecordingController: AirBikeRecordingController
         private set
     lateinit var healthConnectRepository: HealthConnectRepository
+        private set
+    lateinit var backupRepository: BackupRepository
         private set
 
     override fun onCreate() {
@@ -77,6 +80,11 @@ class TrainingHubApp : Application() {
         healthConnectRepository = HealthConnectRepository(
             context = this,
             dao = database.trainingDao(),
+            credentials = credentials
+        )
+        backupRepository = BackupRepository(
+            context = this,
+            database = database,
             credentials = credentials
         )
     }
