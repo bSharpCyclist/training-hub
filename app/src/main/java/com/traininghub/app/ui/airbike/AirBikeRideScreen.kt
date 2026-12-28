@@ -13,9 +13,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -354,9 +359,15 @@ private fun AirBikeSetupContent(
     onOpenSettings: () -> Unit,
     onStartRide: () -> Unit
 ) {
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 16.dp,
+            end = 16.dp,
+            bottom = 16.dp + navBarBottom
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Sensor Connection Card (Bike FTMS + Garmin BLE HR)
@@ -694,228 +705,275 @@ private fun ActiveAirBikeRideContent(
 
     val liveHrZone = state.liveHrBpm?.let { TrainingAnalyticsEngine.hrZoneForBpm(it, userMaxHrBpm) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // 1. Interval Phase & Countdown Banner (Wahoo-style high-visibility header)
-        if (state.config.mode == AirBikeRideMode.INTERVALS) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = phaseColor.copy(alpha = 0.14f)),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .background(phaseColor, CircleShape)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (state.isPaused) "${prog.phaseTitle} · PAUSED" else prog.phaseTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = phaseColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = if (prog.phase == IntervalPhase.COMPLETED) "DONE" else Formatters.mmss(prog.phaseRemainingSec),
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.Black,
-                            color = phaseColor
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { prog.phaseProgress },
-                        color = phaseColor,
-                        trackColor = phaseColor.copy(alpha = 0.2f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val cueHint = when (prog.phase) {
-                            IntervalPhase.SPRINT -> "Target ${TrainingConfig.AIRBIKE_TARGET_RPM}+ rpm (${TrainingConfig.AIRBIKE_LEVEL_UP_RPM} to level up)"
-                            IntervalPhase.EASY -> "Spin easy 50–55 rpm · Recover"
-                            IntervalPhase.WARMUP -> "Build rhythm before Sprint 1"
-                            IntervalPhase.COOLDOWN -> "Easy spin to bring HR down"
-                            else -> "Intervals complete — tap Finish to save"
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 1. Interval Phase & Countdown Banner (Wahoo-style high-visibility header)
+            if (state.config.mode == AirBikeRideMode.INTERVALS) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = phaseColor.copy(alpha = 0.14f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(phaseColor, CircleShape)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (state.isPaused) "${prog.phaseTitle} · PAUSED" else prog.phaseTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = phaseColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (prog.phase == IntervalPhase.COMPLETED) "DONE" else Formatters.mmss(prog.phaseRemainingSec),
+                                fontSize = 34.sp,
+                                lineHeight = 36.sp,
+                                fontWeight = FontWeight.Black,
+                                color = phaseColor
+                            )
                         }
-                        Text(
-                            text = cueHint,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { prog.phaseProgress },
+                            color = phaseColor,
+                            trackColor = phaseColor.copy(alpha = 0.2f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
-                                onClick = onAddInterval,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) {
-                                Text("+1 Int", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val cueHint = when (prog.phase) {
+                                IntervalPhase.SPRINT -> "Target ${TrainingConfig.AIRBIKE_TARGET_RPM}+ rpm (${TrainingConfig.AIRBIKE_LEVEL_UP_RPM} to level up)"
+                                IntervalPhase.EASY -> "Spin easy 50–55 rpm · Recover"
+                                IntervalPhase.WARMUP -> "Build rhythm before Sprint 1"
+                                IntervalPhase.COOLDOWN -> "Easy spin to bring HR down"
+                                else -> "Intervals complete — tap Finish to save"
                             }
-                            if (prog.phase != IntervalPhase.COMPLETED) {
+                            Text(
+                                text = cueHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(
-                                    onClick = onSkipPhase,
+                                    onClick = onAddInterval,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
-                                    Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Text("Skip", style = MaterialTheme.typography.labelMedium)
+                                    Text("+1 Int", style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (prog.phase != IntervalPhase.COMPLETED) {
+                                    TextButton(
+                                        onClick = onSkipPhase,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Text("Skip", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // 2. Hero Metrics Row: RPM + WATTS (Wahoo large glanceable tiles)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1.15f),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            HeroMetricTile(
-                label = "CADENCE (RPM)",
-                value = "${state.liveCadenceRpm}",
-                sub = when {
-                    state.liveCadenceRpm >= TrainingConfig.AIRBIKE_LEVEL_UP_RPM -> "LEVEL UP PACE (≥85)"
-                    state.liveCadenceRpm >= TrainingConfig.AIRBIKE_TARGET_RPM -> "ON TARGET (≥80)"
-                    else -> "Target ${TrainingConfig.AIRBIKE_TARGET_RPM} rpm"
-                },
-                valueColor = rpmColor,
-                modifier = Modifier.weight(1f)
-            )
-            HeroMetricTile(
-                label = "POWER (WATTS)",
-                value = "${state.liveWatts}",
-                sub = "Avg ${state.avgWatts} W · Peak ${state.maxWatts} W",
-                valueColor = ChartPalette.SeriesOrange,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // 3. Secondary Metrics Row: HEART RATE + VPR RESISTANCE
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.95f),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val hrSrcLabel = when (state.activeHrSource) {
-                "BLE_STRAP" -> "Garmin BLE"
-                "BIKE_FTMS" -> "Bike FTMS"
-                else -> "Waiting..."
-            }
-            val hrZoneText = liveHrZone?.let { "Z$it ${TrainingAnalyticsEngine.hrZoneLabel(it)}" } ?: hrSrcLabel
-            HeroMetricTile(
-                label = "HEART RATE ($hrSrcLabel)",
-                value = state.liveHrBpm?.toString() ?: "—",
-                sub = "$hrZoneText · Avg ${state.avgHrBpm ?: "—"}/${state.maxHrBpm ?: "—"}",
-                valueColor = ChartPalette.SeriesRose,
-                modifier = Modifier.weight(1f)
-            )
-
-            val vprDisplay = FtmsIndoorBikeParser.formatResistanceValue(state.liveResistanceLevel)
-            val vprSub = when {
-                state.isResistanceFromBike -> {
-                    val rawNote = state.liveResistanceRaw?.let { " (raw $it)" }.orEmpty()
-                    "Live FTMS$rawNote"
-                }
-                state.manualVprLevel != null -> "Manual · Tap to change"
-                else -> "Tap to log level (1–8)"
-            }
-            HeroMetricTile(
-                label = "VPR LEVEL",
-                value = vprDisplay,
-                sub = vprSub,
-                valueColor = MaterialTheme.colorScheme.primary,
-                onClick = onOpenVprPicker,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // 4. Compact Totals Row: Elapsed · Distance · Calories · Bike Link
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+            // 2. Hero Metrics Row: RPM + WATTS (Wahoo large glanceable tiles)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .weight(1.08f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CompactStatCol("ELAPSED", Formatters.mmss(state.elapsedSec))
-                val miles = state.distanceMeters / 1609.344
-                CompactStatCol("DISTANCE", "${"%.2f".format(miles)} mi")
-                CompactStatCol("CALORIES", "${state.caloriesKcal} kcal")
-                CompactStatCol(
-                    "BIKE",
-                    if (state.bikeConnectionState is BleConnectionState.Connected) "FTMS OK" else state.bikeConnectionState.label
+                HeroMetricTile(
+                    label = "CADENCE (RPM)",
+                    value = "${state.liveCadenceRpm}",
+                    sub = when {
+                        state.liveCadenceRpm >= TrainingConfig.AIRBIKE_LEVEL_UP_RPM -> "LEVEL UP PACE (≥85)"
+                        state.liveCadenceRpm >= TrainingConfig.AIRBIKE_TARGET_RPM -> "ON TARGET (≥80)"
+                        else -> "Target ${TrainingConfig.AIRBIKE_TARGET_RPM} rpm"
+                    },
+                    valueColor = rpmColor,
+                    modifier = Modifier.weight(1f)
+                )
+                HeroMetricTile(
+                    label = "POWER (WATTS)",
+                    value = "${state.liveWatts}",
+                    sub = "Avg ${state.avgWatts} W · Peak ${state.maxWatts} W",
+                    valueColor = ChartPalette.SeriesOrange,
+                    modifier = Modifier.weight(1f)
                 )
             }
+
+            // 3. Secondary Metrics Row: HEART RATE + VPR RESISTANCE
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.96f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val hrSrcLabel = when (state.activeHrSource) {
+                    "BLE_STRAP" -> "Garmin BLE"
+                    "BIKE_FTMS" -> "Bike FTMS"
+                    else -> "Waiting..."
+                }
+                val hrZoneText = liveHrZone?.let { "Z$it ${TrainingAnalyticsEngine.hrZoneLabel(it)}" } ?: hrSrcLabel
+                HeroMetricTile(
+                    label = "HEART RATE ($hrSrcLabel)",
+                    value = state.liveHrBpm?.toString() ?: "—",
+                    sub = "$hrZoneText · Avg ${state.avgHrBpm ?: "—"}/${state.maxHrBpm ?: "—"}",
+                    valueColor = ChartPalette.SeriesRose,
+                    modifier = Modifier.weight(1f)
+                )
+
+                val vprDisplay = FtmsIndoorBikeParser.formatResistanceValue(state.liveResistanceLevel)
+                val vprSub = when {
+                    state.isResistanceFromBike -> {
+                        val rawNote = state.liveResistanceRaw?.let { " (raw $it)" }.orEmpty()
+                        "Live FTMS$rawNote"
+                    }
+                    state.manualVprLevel != null -> "Manual · Tap to change"
+                    else -> "Tap to log level (1–8)"
+                }
+                HeroMetricTile(
+                    label = "VPR LEVEL",
+                    value = vprDisplay,
+                    sub = vprSub,
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    onClick = onOpenVprPicker,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 4. Compact Totals Row: Elapsed · Distance · Calories · Bike Link
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(12.dp),
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    CompactStatCol("ELAPSED", Formatters.mmss(state.elapsedSec))
+                    val miles = state.distanceMeters / 1609.344
+                    CompactStatCol("DISTANCE", "${"%.2f".format(miles)} mi")
+                    CompactStatCol("CALORIES", "${state.caloriesKcal} kcal")
+                    CompactStatCol(
+                        "BIKE",
+                        if (state.bikeConnectionState is BleConnectionState.Connected) "FTMS OK" else state.bikeConnectionState.label
+                    )
+                }
+            }
+
+            // 5. Live 90-second Power/RPM Sparkline
+            LivePowerSparkline(
+                points = state.recentSparkline,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+            )
         }
 
-        // 5. Live 90-second Power/RPM Sparkline
-        LivePowerSparkline(
-            points = state.recentSparkline,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(68.dp)
-        )
-
-        // 6. Bottom Controls: Pause/Resume + Finish & Save
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // 6. Dedicated Navigation-Bar-Safe Control Dock: tall 56dp Pause/Resume + Finish & Save
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedButton(
-                onClick = onTogglePause,
+            Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp),
-                shape = RoundedCornerShape(12.dp)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
             ) {
-                Icon(
-                    imageVector = if (state.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                    contentDescription = null
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(if (state.isPaused) "Resume" else "Pause", fontWeight = FontWeight.SemiBold)
-            }
-            Button(
-                onClick = onRequestFinish,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ChartPalette.SeriesRose,
-                    contentColor = Color.White
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Default.Stop, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Finish & Save", fontWeight = FontWeight.Bold)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (state.isPaused) {
+                        Button(
+                            onClick = onTogglePause,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ChartPalette.SeriesEmerald,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Resume",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onTogglePause,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Pause",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onRequestFinish,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ChartPalette.SeriesRose,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .height(56.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Finish & Save",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }
@@ -941,8 +999,8 @@ private fun HeroMetricTile(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -955,6 +1013,7 @@ private fun HeroMetricTile(
             Text(
                 text = value,
                 fontSize = 46.sp,
+                lineHeight = 48.sp,
                 fontWeight = FontWeight.Black,
                 color = valueColor,
                 maxLines = 1

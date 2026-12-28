@@ -1,18 +1,23 @@
 package com.traininghub.app.ui.ridedetail
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,13 +49,13 @@ import androidx.compose.ui.unit.dp
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.domain.model.RideDetailData
 import com.traininghub.app.domain.model.SprintDetail
-import com.traininghub.app.ui.components.ChartLegend
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.components.RideStreamProfileChart
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.dashboard.SectionCard
 import com.traininghub.app.ui.theme.ChartPalette
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RideDetailScreen(
     detail: RideDetailData?,
@@ -62,6 +68,8 @@ fun RideDetailScreen(
 ) {
     var showCadence by remember { mutableStateOf(true) }
     var showHeartRate by remember { mutableStateOf(true) }
+    var showVpr by remember { mutableStateOf(true) }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(modifier = Modifier.fillMaxSize()) {
         TrainingHubTopBar(
@@ -90,9 +98,27 @@ fun RideDetailScreen(
             return
         }
 
+        val hasCadenceStream = remember(detail.streamPoints) {
+            detail.streamPoints.any { it.cadence != null }
+        }
+        val hasHrStream = remember(detail.streamPoints) {
+            detail.streamPoints.any { it.heartRate != null }
+        }
+        val hasVprStream = remember(detail.streamPoints) {
+            detail.streamPoints.any { it.resistanceLevel != null }
+        }
+        val hasSprintVpr = remember(detail.sprints) {
+            detail.sprints.any { it.vprLabel != null }
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = 16.dp + navBarBottom
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Ride summary metrics
@@ -136,44 +162,53 @@ fun RideDetailScreen(
                 }
             }
 
-            // Second-by-second chart with shaded sprints
+            // Second-by-second synchronized stacked lanes chart
             item {
                 SectionCard {
                     Text("Second-by-second ride profile", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Shaded bands mark auto-detected sprints (≥ ${detail.thresholdWatts} W). Tap or drag across the chart to inspect any second.",
+                        text = "Shaded bands mark auto-detected sprints (≥ ${detail.thresholdWatts} W). Tap or drag any lane to inspect that second across all metrics.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = showCadence,
-                            onClick = { showCadence = !showCadence },
-                            label = { Text("Cadence (rpm)") }
-                        )
-                        FilterChip(
-                            selected = showHeartRate,
-                            onClick = { showHeartRate = !showHeartRate },
-                            label = { Text("Heart Rate (bpm)") }
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    ChartLegend(
-                        items = buildList {
-                            add("Power (W)" to ChartPalette.SeriesOrange)
-                            if (showCadence) add("Cadence" to ChartPalette.SeriesBlue)
-                            if (showHeartRate) add("Heart Rate" to ChartPalette.SeriesRose)
+                    if (hasCadenceStream || hasHrStream || hasVprStream) {
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (hasCadenceStream) {
+                                FilterChip(
+                                    selected = showCadence,
+                                    onClick = { showCadence = !showCadence },
+                                    label = { Text("Cadence") }
+                                )
+                            }
+                            if (hasHrStream) {
+                                FilterChip(
+                                    selected = showHeartRate,
+                                    onClick = { showHeartRate = !showHeartRate },
+                                    label = { Text("Heart Rate") }
+                                )
+                            }
+                            if (hasVprStream) {
+                                FilterChip(
+                                    selected = showVpr,
+                                    onClick = { showVpr = !showVpr },
+                                    label = { Text("VPR (1–8)") }
+                                )
+                            }
                         }
-                    )
-                    Spacer(Modifier.height(6.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
                     RideStreamProfileChart(
                         points = detail.streamPoints,
                         sprints = detail.sprints,
                         thresholdWatts = detail.thresholdWatts,
                         showCadence = showCadence,
-                        showHeartRate = showHeartRate
+                        showHeartRate = showHeartRate,
+                        showVpr = showVpr
                     )
                 }
             }
@@ -197,10 +232,10 @@ fun RideDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        SprintTableHeader()
+                        SprintTableHeader(showVpr = hasSprintVpr)
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         detail.sprints.forEach { sp ->
-                            SprintTableRow(sp)
+                            SprintTableRow(sp = sp, showVpr = hasSprintVpr)
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         }
                     }
@@ -249,7 +284,7 @@ fun RideDetailScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 }
@@ -283,23 +318,33 @@ private fun MiniStatCard(
 }
 
 @Composable
-private fun SprintTableHeader() {
+private fun SprintTableHeader(showVpr: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("#", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.5f))
-        Text("Time", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1.0f))
-        Text("Dur", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
-        Text("RPM", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(0.95f))
-        Text("Watts", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(1.1f))
-        Text("HR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(1.0f))
+        if (showVpr) {
+            Text("#", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.42f))
+            Text("Time", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.92f))
+            Text("VPR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(0.76f))
+            Text("RPM", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(0.92f))
+            Text("Watts", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(1.08f))
+            Text("HR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(1.05f))
+        } else {
+            Text("#", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.5f))
+            Text("Time", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1.0f))
+            Text("Dur", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
+            Text("RPM", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(0.95f))
+            Text("Watts", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(1.1f))
+            Text("HR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.weight(1.0f))
+        }
     }
 }
 
 @Composable
-private fun SprintTableRow(sp: SprintDetail) {
+private fun SprintTableRow(sp: SprintDetail, showVpr: Boolean) {
     val hitTarget = sp.avgRpm >= TrainingConfig.AIRBIKE_TARGET_RPM
     Row(
         modifier = Modifier
@@ -307,27 +352,79 @@ private fun SprintTableRow(sp: SprintDetail) {
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("${sp.index}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.5f))
-        Text(Formatters.mmss(sp.startSec), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1.0f))
-        Text("${sp.durationSec}s", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
-        Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(0.95f)) {
+        if (showVpr) {
+            Text("${sp.index}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.42f))
+            Column(modifier = Modifier.weight(0.92f)) {
+                Text(Formatters.mmss(sp.startSec), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text("${sp.durationSec}s", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box(
+                modifier = Modifier.weight(0.76f),
+                contentAlignment = Alignment.Center
+            ) {
+                val label = sp.vprLabel
+                if (label != null) {
+                    Surface(
+                        color = ChartPalette.SeriesTeal.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ChartPalette.SeriesTeal,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                } else {
+                    Text("—", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(0.92f)) {
+                Text(
+                    text = "${sp.avgRpm}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hitTarget) ChartPalette.SeriesEmerald else MaterialTheme.colorScheme.onSurface
+                )
+                Text("min ${sp.minRpm}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1.08f)) {
+                Text("${sp.avgWatts} W", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text("pk ${sp.peakWatts}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(
-                text = "${sp.avgRpm}",
+                text = if (sp.avgHr != null) "${sp.avgHr}/${sp.maxHr ?: "—"}" else "—",
                 style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (hitTarget) ChartPalette.SeriesEmerald else MaterialTheme.colorScheme.onSurface
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.weight(1.05f)
             )
-            Text("min ${sp.minRpm}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text("${sp.index}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.5f))
+            Text(Formatters.mmss(sp.startSec), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1.0f))
+            Text("${sp.durationSec}s", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End, modifier = Modifier.weight(0.7f))
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(0.95f)) {
+                Text(
+                    text = "${sp.avgRpm}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hitTarget) ChartPalette.SeriesEmerald else MaterialTheme.colorScheme.onSurface
+                )
+                Text("min ${sp.minRpm}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1.1f)) {
+                Text("${sp.avgWatts} W", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text("pk ${sp.peakWatts}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                text = if (sp.avgHr != null) "${sp.avgHr}/${sp.maxHr ?: "—"}" else "—",
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.weight(1.0f)
+            )
         }
-        Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1.1f)) {
-            Text("${sp.avgWatts} W", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-            Text("pk ${sp.peakWatts}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text(
-            text = if (sp.avgHr != null) "${sp.avgHr}/${sp.maxHr ?: "—"}" else "—",
-            style = MaterialTheme.typography.bodySmall,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1.0f)
-        )
     }
 }
