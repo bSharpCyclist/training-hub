@@ -211,6 +211,17 @@ class AirBikeRecordingController(
         }
     }
 
+    fun reloadSavedConfig() {
+        if (_state.value.isRecording) return
+        val loaded = loadSavedConfig()
+        _state.update { cur ->
+            cur.copy(
+                config = loaded,
+                intervalProgress = AirBikeIntervalEngine.evaluate(loaded, 0)
+            )
+        }
+    }
+
     fun setManualVprLevel(level: Int?) {
         val clamped = level?.coerceIn(1, 8)
         _state.update { cur ->

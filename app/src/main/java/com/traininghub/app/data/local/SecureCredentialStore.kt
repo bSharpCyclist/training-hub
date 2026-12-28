@@ -259,6 +259,135 @@ class SecureCredentialStore(context: Context) {
         get() = prefs.getString(KEY_LAST_SYNC_SUMMARY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_SYNC_SUMMARY, value).apply()
 
+    // --- Backup Metadata ---
+    var lastBackupEpochMs: Long
+        get() = prefs.getLong(KEY_LAST_BACKUP_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_BACKUP_MS, value).apply()
+
+    var lastBackupSummary: String
+        get() = prefs.getString(KEY_LAST_BACKUP_SUMMARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_BACKUP_SUMMARY, value).apply()
+
+    fun exportPreferencesSnapshot(): com.traininghub.app.data.backup.BackupPreferencesSnapshot =
+        com.traininghub.app.data.backup.BackupPreferencesSnapshot(
+            stravaAthleteName = stravaAthleteName,
+            stravaBikeGearId = stravaBikeGearId,
+            stravaBikeGearName = stravaBikeGearName,
+            geminiModel = geminiModel,
+            athleteNotes = athleteNotes,
+            savedHrDeviceAddress = savedHrDeviceAddress,
+            savedHrDeviceName = savedHrDeviceName,
+            autoConnectHrStrap = autoConnectHrStrap,
+            userMaxHrBpm = userMaxHrBpm,
+            savedBikeDeviceAddress = savedBikeDeviceAddress,
+            savedBikeDeviceName = savedBikeDeviceName,
+            autoConnectBike = autoConnectBike,
+            airBikeRideMode = airBikeRideMode,
+            airBikeIntervalsCount = airBikeIntervalsCount,
+            airBikeSprintSec = airBikeSprintSec,
+            airBikeEasySec = airBikeEasySec,
+            airBikeWarmupSec = airBikeWarmupSec,
+            airBikeCooldownSec = airBikeCooldownSec,
+            airBikeAudioCues = airBikeAudioCues,
+            healthConnectAutoShareBleWorkouts = healthConnectAutoShareBleWorkouts,
+            healthConnectLastSyncMs = healthConnectLastSyncMs,
+            lastSyncEpochMs = lastSyncEpochMs,
+            lastStravaSyncEpochSec = lastStravaSyncEpochSec,
+            lastSyncSummary = lastSyncSummary
+        )
+
+    fun applyPreferencesSnapshot(
+        snapshot: com.traininghub.app.data.backup.BackupPreferencesSnapshot,
+        mergeOnly: Boolean
+    ) {
+        if (!mergeOnly || snapshot.stravaAthleteName.isNotBlank()) {
+            stravaAthleteName = snapshot.stravaAthleteName
+        }
+        if (!mergeOnly || snapshot.stravaBikeGearId.isNotBlank()) {
+            stravaBikeGearId = snapshot.stravaBikeGearId
+        }
+        if (snapshot.stravaBikeGearName.isNotBlank()) {
+            stravaBikeGearName = snapshot.stravaBikeGearName
+        }
+        if (snapshot.geminiModel.isNotBlank()) {
+            geminiModel = snapshot.geminiModel
+        }
+        if (!mergeOnly || snapshot.athleteNotes.isNotBlank()) {
+            athleteNotes = snapshot.athleteNotes
+        }
+        if (!mergeOnly || snapshot.savedHrDeviceAddress.isNotBlank()) {
+            savedHrDeviceAddress = snapshot.savedHrDeviceAddress
+            savedHrDeviceName = snapshot.savedHrDeviceName
+        }
+        autoConnectHrStrap = snapshot.autoConnectHrStrap
+        userMaxHrBpm = snapshot.userMaxHrBpm
+        if (!mergeOnly || snapshot.savedBikeDeviceAddress.isNotBlank()) {
+            savedBikeDeviceAddress = snapshot.savedBikeDeviceAddress
+            savedBikeDeviceName = snapshot.savedBikeDeviceName
+        }
+        autoConnectBike = snapshot.autoConnectBike
+        airBikeRideMode = snapshot.airBikeRideMode
+        airBikeIntervalsCount = snapshot.airBikeIntervalsCount
+        airBikeSprintSec = snapshot.airBikeSprintSec
+        airBikeEasySec = snapshot.airBikeEasySec
+        airBikeWarmupSec = snapshot.airBikeWarmupSec
+        airBikeCooldownSec = snapshot.airBikeCooldownSec
+        airBikeAudioCues = snapshot.airBikeAudioCues
+        healthConnectAutoShareBleWorkouts = snapshot.healthConnectAutoShareBleWorkouts
+
+        if (mergeOnly) {
+            healthConnectLastSyncMs = maxOf(healthConnectLastSyncMs, snapshot.healthConnectLastSyncMs)
+            lastSyncEpochMs = maxOf(lastSyncEpochMs, snapshot.lastSyncEpochMs)
+            lastStravaSyncEpochSec = maxOf(lastStravaSyncEpochSec, snapshot.lastStravaSyncEpochSec)
+            if (lastSyncSummary.isBlank() && snapshot.lastSyncSummary.isNotBlank()) {
+                lastSyncSummary = snapshot.lastSyncSummary
+            }
+        } else {
+            healthConnectLastSyncMs = snapshot.healthConnectLastSyncMs
+            lastSyncEpochMs = snapshot.lastSyncEpochMs
+            lastStravaSyncEpochSec = snapshot.lastStravaSyncEpochSec
+            lastSyncSummary = snapshot.lastSyncSummary
+        }
+    }
+
+    fun exportCredentialsPayload(): com.traininghub.app.data.backup.BackupCredentialsPayload =
+        com.traininghub.app.data.backup.BackupCredentialsPayload(
+            hevyApiKey = hevyApiKey,
+            stravaClientId = stravaClientId,
+            stravaClientSecret = stravaClientSecret,
+            stravaAccessToken = stravaAccessToken,
+            stravaRefreshToken = stravaRefreshToken,
+            stravaTokenExpiresAtEpochSec = stravaTokenExpiresAtEpochSec,
+            geminiApiKey = geminiApiKey
+        )
+
+    fun applyCredentialsPayload(
+        payload: com.traininghub.app.data.backup.BackupCredentialsPayload,
+        mergeOnly: Boolean
+    ) {
+        if (!mergeOnly || payload.hevyApiKey.isNotBlank()) {
+            hevyApiKey = payload.hevyApiKey
+        }
+        if (!mergeOnly || payload.stravaClientId.isNotBlank()) {
+            stravaClientId = payload.stravaClientId
+        }
+        if (!mergeOnly || payload.stravaClientSecret.isNotBlank()) {
+            stravaClientSecret = payload.stravaClientSecret
+        }
+        if (!mergeOnly || payload.stravaAccessToken.isNotBlank()) {
+            stravaAccessToken = payload.stravaAccessToken
+        }
+        if (!mergeOnly || payload.stravaRefreshToken.isNotBlank()) {
+            stravaRefreshToken = payload.stravaRefreshToken
+            stravaTokenExpiresAtEpochSec = payload.stravaTokenExpiresAtEpochSec
+        } else if (!mergeOnly) {
+            stravaTokenExpiresAtEpochSec = payload.stravaTokenExpiresAtEpochSec
+        }
+        if (!mergeOnly || payload.geminiApiKey.isNotBlank()) {
+            geminiApiKey = payload.geminiApiKey
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "training_hub_secure_prefs"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -297,5 +426,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"
         private const val KEY_LAST_STRAVA_SYNC_SEC = "last_strava_sync_sec"
         private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
+        private const val KEY_LAST_BACKUP_MS = "last_backup_ms"
+        private const val KEY_LAST_BACKUP_SUMMARY = "last_backup_summary"
     }
 }

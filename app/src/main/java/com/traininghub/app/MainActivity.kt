@@ -8,6 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.FileProvider
+import com.traininghub.app.data.backup.BackupRepository
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,7 +91,8 @@ class MainActivity : ComponentActivity() {
             hrRecorder = app.hrRecordingController,
             bleBikeClient = app.bleBikeClient,
             airBikeRecorder = app.airBikeRecordingController,
-            healthConnectRepo = app.healthConnectRepository
+            healthConnectRepo = app.healthConnectRepository,
+            backupRepo = app.backupRepository
         )
     }
 
@@ -119,9 +123,29 @@ class MainActivity : ComponentActivity() {
                             )
                             runCatching { startActivity(playStore) }
                         }
+                    },
+                    onShareBackupFile = { file ->
+                        shareBackupArchive(file)
                     }
                 )
             }
+        }
+    }
+
+    private fun shareBackupArchive(file: File) {
+        runCatching {
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                file
+            )
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = BackupRepository.MIME_GZIP
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(sendIntent, "Share Training Hub Backup"))
         }
     }
 
@@ -153,7 +177,8 @@ class MainActivity : ComponentActivity() {
 private fun TrainingHubRoot(
     viewModel: MainViewModel,
     onLaunchStravaOAuth: (Uri) -> Unit,
-    onOpenHealthConnectSettings: () -> Unit
+    onOpenHealthConnectSettings: () -> Unit,
+    onShareBackupFile: (File) -> Unit
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -171,6 +196,7 @@ private fun TrainingHubRoot(
     val healthConnectStatus by viewModel.healthConnectStatus.collectAsState()
     val isSyncingHealthConnect by viewModel.isSyncingHealthConnect.collectAsState()
     val sharingHealthConnectKey by viewModel.sharingHealthConnectKey.collectAsState()
+    val backupUiState by viewModel.backupUiState.collectAsState()
     val coachThreads by viewModel.coachThreads.collectAsState()
     val activeThreadId by viewModel.activeThreadId.collectAsState()
     val coachMessages by viewModel.coachMessages.collectAsState()
@@ -478,6 +504,7 @@ private fun TrainingHubRoot(
                         isAirBikeRecording = airBikeRecordingState.isRecording,
                         healthConnectStatus = healthConnectStatus,
                         isSyncingHealthConnect = isSyncingHealthConnect,
+                        backupUiState = backupUiState,
                         onSaveHevyKey = { viewModel.saveHevyKey(it) },
                         onTestHevy = { viewModel.testHevyKey(it) },
                         onSaveStravaCredentials = { id, sec -> viewModel.saveStravaCredentials(id, sec) },
@@ -511,6 +538,18 @@ private fun TrainingHubRoot(
                         onSyncHealthConnect = { viewModel.syncHealthConnect(forceFull = false) },
                         onToggleHealthConnectAutoShare = { enabled -> viewModel.setHealthConnectAutoShare(enabled) },
                         onOpenHealthConnectSettings = onOpenHealthConnectSettings,
+                        onDefaultBackupFileName = { viewModel.defaultBackupFileName() },
+                        onExportBackupToUri = { uri, includeCreds, passphrase ->
+                            viewModel.exportBackupToUri(uri, includeCreds, passphrase)
+                        },
+                        onExportBackupToShare = { includeCreds, passphrase ->
+                            viewModel.exportBackupToShare(includeCreds, passphrase, onShareBackupFile)
+                        },
+                        onInspectBackupUri = { uri -> viewModel.inspectBackupUri(uri) },
+                        onConfirmRestoreBackup = { mode, restorePrefs, restoreCreds, passphrase ->
+                            viewModel.confirmRestoreBackup(mode, restorePrefs, restoreCreds, passphrase)
+                        },
+                        onDismissRestorePreview = { viewModel.dismissRestorePreview() },
                         onSyncNow = { force -> viewModel.syncNow(forceFull = force) },
                         onClearCache = { viewModel.clearLocalCache() }
                     )
