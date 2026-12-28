@@ -111,7 +111,7 @@ object BackupCrypto {
             val plainBytes = cipher.doFinal(ciphertext)
             String(plainBytes, StandardCharsets.UTF_8)
         } catch (e: AEADBadTagException) {
-            throw BackupDecryptionException("Incorrect passphrase or tampered backup credentials.", e)
+            throw BackupDecryptionException("Incorrect passphrase. Please try again.", e)
         } catch (e: Exception) {
             throw BackupDecryptionException("Could not decrypt backup credentials: ${e.message}", e)
         } finally {

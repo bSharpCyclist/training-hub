@@ -61,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -176,6 +177,7 @@ fun SettingsScreen(
     onExportBackupToShare: (includeCredentials: Boolean, passphrase: String?) -> Unit = { _, _ -> },
     onInspectBackupUri: (uri: Uri) -> Unit = {},
     onConfirmRestoreBackup: (mode: RestoreMode, restorePreferences: Boolean, restoreCredentials: Boolean, passphrase: String?) -> Unit = { _, _, _, _ -> },
+    onClearRestoreError: () -> Unit = {},
     onDismissRestorePreview: () -> Unit = {},
     onSyncNow: (forceFull: Boolean) -> Unit,
     onClearCache: () -> Unit
@@ -1576,6 +1578,7 @@ fun SettingsScreen(
             defaultMode = if (hasLocalDataOnDevice) RestoreMode.MERGE else RestoreMode.REPLACE,
             isBusy = backupUiState.isBusy,
             errorMessage = backupUiState.restoreError,
+            onClearError = onClearRestoreError,
             onDismiss = onDismissRestorePreview,
             onConfirm = { mode, restorePrefs, restoreCreds, passphrase ->
                 onConfirmRestoreBackup(mode, restorePrefs, restoreCreds, passphrase)
@@ -1754,6 +1757,7 @@ private fun RestoreBackupDialog(
     defaultMode: RestoreMode,
     isBusy: Boolean,
     errorMessage: String?,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (mode: RestoreMode, restorePreferences: Boolean, restoreCredentials: Boolean, passphrase: String?) -> Unit
 ) {
@@ -1763,6 +1767,15 @@ private fun RestoreBackupDialog(
     var passphrase by remember(preview) { mutableStateOf("") }
     var showPassphrase by remember { mutableStateOf(false) }
 
+    val scrollState = rememberScrollState()
+    val hasError = !errorMessage.isNullOrBlank()
+
+    LaunchedEffect(errorMessage) {
+        if (!errorMessage.isNullOrBlank()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
     val canSubmit = !isBusy && (!preview.hasEncryptedCredentials || !restoreCredentials || passphrase.isNotEmpty())
 
     AlertDialog(
@@ -1770,202 +1783,234 @@ private fun RestoreBackupDialog(
         title = { Text("Restore Backup") },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = preview.sourceFileName,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "From ${preview.deviceLabel} · ${Formatters.syncTimestamp(preview.exportedAtEpochMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "App v${preview.appVersionName} · DB schema v${preview.dbSchemaVersion}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = buildString {
-                                append("${preview.workoutCount} workouts (${preview.setCount} sets)")
-                                append(" · ${preview.routineCount} routines")
-                                append(" · ${preview.templateCount} exercises\n")
-                                append("${preview.localRideCount} BLE rides · ${preview.stravaRideCount} Strava rides (${preview.stravaStreamCount} streams)\n")
-                                append("${preview.hrSessionCount} BLE HR sessions · ${preview.coachThreadCount} Coach chats (${preview.coachMessageCount} msgs)\n")
-                                append("${preview.hcDailyCount} HC recovery days · ${preview.hcExerciseCount} HC activities")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                if (preview.isNewerSchemaWarning) {
+                // Pinned outside the scroll viewport so wrong-passphrase errors are always visible
+                if (hasError) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "This backup was created by a newer database schema (v${preview.dbSchemaVersion}). Updating Training Hub first is recommended so newer fields aren't skipped.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Restore Mode",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isBusy) { selectedMode = RestoreMode.MERGE },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = selectedMode == RestoreMode.MERGE,
-                        onClick = { if (!isBusy) selectedMode = RestoreMode.MERGE }
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Merge with this device",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Best for phone ↔ tablet. Imports everything from the backup while keeping existing local rides, HR sessions, and Coach chats on this device.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isBusy) { selectedMode = RestoreMode.REPLACE },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = selectedMode == RestoreMode.REPLACE,
-                        onClick = { if (!isBusy) selectedMode = RestoreMode.REPLACE }
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Replace all local data",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Best for a fresh device or full rollback. Clears local database tables and restores the exact backup snapshot.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Restore settings & paired BLE devices",
+                            text = errorMessage.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Athlete notes, Max HR, Gemini model, Air-Bike intervals, and saved BLE strap/bike addresses.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
                         )
                     }
-                    Switch(
-                        checked = restorePreferences,
-                        enabled = !isBusy,
-                        onCheckedChange = { restorePreferences = it }
-                    )
                 }
 
-                if (preview.hasEncryptedCredentials) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = preview.sourceFileName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "From ${preview.deviceLabel} · ${Formatters.syncTimestamp(preview.exportedAtEpochMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "App v${preview.appVersionName} · DB schema v${preview.dbSchemaVersion}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = buildString {
+                                    append("${preview.workoutCount} workouts (${preview.setCount} sets)")
+                                    append(" · ${preview.routineCount} routines")
+                                    append(" · ${preview.templateCount} exercises\n")
+                                    append("${preview.localRideCount} BLE rides · ${preview.stravaRideCount} Strava rides (${preview.stravaStreamCount} streams)\n")
+                                    append("${preview.hrSessionCount} BLE HR sessions · ${preview.coachThreadCount} Coach chats (${preview.coachMessageCount} msgs)\n")
+                                    append("${preview.hcDailyCount} HC recovery days · ${preview.hcExerciseCount} HC activities")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (preview.isNewerSchemaWarning) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "This backup was created by a newer database schema (v${preview.dbSchemaVersion}). Updating Training Hub first is recommended so newer fields aren't skipped.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Restore Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isBusy) { selectedMode = RestoreMode.MERGE },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedMode == RestoreMode.MERGE,
+                            onClick = { if (!isBusy) selectedMode = RestoreMode.MERGE }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Merge with this device",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Best for phone ↔ tablet. Imports everything from the backup while keeping existing local rides, HR sessions, and Coach chats on this device.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isBusy) { selectedMode = RestoreMode.REPLACE },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedMode == RestoreMode.REPLACE,
+                            onClick = { if (!isBusy) selectedMode = RestoreMode.REPLACE }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Replace all local data",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Best for a fresh device or full rollback. Clears local database tables and restores the exact backup snapshot.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Restore encrypted API keys & Strava login",
+                                text = "Restore settings & paired BLE devices",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "Decrypts keys in memory and re-encrypts them under this device's Android Keystore.",
+                                text = "Athlete notes, Max HR, Gemini model, Air-Bike intervals, and saved BLE strap/bike addresses.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
-                            checked = restoreCredentials,
+                            checked = restorePreferences,
                             enabled = !isBusy,
-                            onCheckedChange = { restoreCredentials = it }
+                            onCheckedChange = { restorePreferences = it }
                         )
                     }
 
-                    if (restoreCredentials) {
-                        OutlinedTextField(
-                            value = passphrase,
-                            onValueChange = { passphrase = it },
-                            label = { Text("Backup Passphrase") },
-                            singleLine = true,
-                            enabled = !isBusy,
-                            visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showPassphrase = !showPassphrase }) {
-                                    Icon(
-                                        imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
-                                    )
+                    if (preview.hasEncryptedCredentials) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Restore encrypted API keys & Strava login",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Decrypts keys in memory and re-encrypts them under this device's Android Keystore.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = restoreCredentials,
+                                enabled = !isBusy,
+                                onCheckedChange = {
+                                    restoreCredentials = it
+                                    onClearError()
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (restoreCredentials) {
+                            OutlinedTextField(
+                                value = passphrase,
+                                onValueChange = {
+                                    passphrase = it
+                                    if (hasError) onClearError()
+                                },
+                                label = { Text("Backup Passphrase") },
+                                singleLine = true,
+                                enabled = !isBusy,
+                                isError = hasError,
+                                supportingText = if (hasError) {
+                                    {
+                                        Text(
+                                            text = errorMessage.orEmpty(),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                        Icon(
+                                            imageVector = if (showPassphrase) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "This backup does not include API keys (your existing keys on this device won't be changed).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else {
-                    Text(
-                        text = "This backup does not include API keys (your existing keys on this device won't be changed).",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (!errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
                 }
             }
         },

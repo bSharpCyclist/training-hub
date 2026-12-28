@@ -1184,6 +1184,12 @@ class MainViewModel(
         _backupUiState.value = BackupUiState()
     }
 
+    fun clearRestoreError() {
+        if (_backupUiState.value.restoreError != null) {
+            _backupUiState.update { it.copy(restoreError = null) }
+        }
+    }
+
     fun confirmRestoreBackup(
         mode: RestoreMode,
         restorePreferences: Boolean,

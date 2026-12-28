@@ -549,6 +549,7 @@ private fun TrainingHubRoot(
                         onConfirmRestoreBackup = { mode, restorePrefs, restoreCreds, passphrase ->
                             viewModel.confirmRestoreBackup(mode, restorePrefs, restoreCreds, passphrase)
                         },
+                        onClearRestoreError = { viewModel.clearRestoreError() },
                         onDismissRestorePreview = { viewModel.dismissRestorePreview() },
                         onSyncNow = { force -> viewModel.syncNow(forceFull = force) },
                         onClearCache = { viewModel.clearLocalCache() }
