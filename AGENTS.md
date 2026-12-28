@@ -1,0 +1,53 @@
+# Training Hub — Agent Instructions (`AGENTS.md`)
+
+## Project Overview
+- **App:** Native Android personal training hub (`com.traininghub.app`) built with **Kotlin, Jetpack Compose, Material 3, and Room SQLite** (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`).
+- **Integrations:** Hevy Pro API, Strava Personal API, Gemini AI Coach, direct Garmin/BLE Heart Rate Strap (`0x180D`), direct REP Strive Air Bike BLE FTMS (`0x1826`), and bidirectional Google Health / Android Health Connect.
+- **Local-First:** All API keys, OAuth tokens, and user preferences are encrypted on-device in `SecureCredentialStore` (`AES-256-GCM`). No external backend server.
+
+## Required Development, Testing & Release Workflow
+Always follow this workflow when implementing a GitHub issue or feature:
+
+1. **Branch off latest `main`:**
+   - Pull `main` and create a feature branch (e.g., `feat/issue-<N>-<short-slug>`). Do not commit feature changes directly to `main`.
+2. **Bump version in `app/build.gradle.kts`:**
+   - Increment `versionCode` by 1 and bump `versionName` (e.g., `1.0.6` -> `1.0.7`).
+3. **Verify locally before pushing:**
+   - Run `./gradlew testDebugUnitTest assembleDebug`.
+   - **Skip local release signing.** Production signing credentials live in GitHub Actions Secrets (`ANDROID_KEYSTORE_*`) used by `.github/workflows/release.yml`. Never ask the user to upload `release.jks` or paste keystore passwords.
+4. **Build a signed pre-release APK for on-device testing first:**
+   - Push the feature branch to `bSharpCyclist/training-hub` and trigger a signed test build:
+     ```bash
+     gh workflow run release.yml -R bSharpCyclist/training-hub --ref <branch-name>
+     ```
+   - Watch the run to completion (`gh run watch <run-id> -R bSharpCyclist/training-hub --exit-status`) and share the run link so the user can install the signed APK over their existing app (preserving all data and keys) and test on their phone/hardware.
+   - **Do NOT open/merge the PR or push a `vX.Y.Z` tag until the user confirms their device test passed.**
+5. **Merge & cut the official release after user approval:**
+   - Open a PR targeting `main` with `Closes #<N>` in the body.
+   - Squash-merge and delete the feature branch (`gh pr merge <pr> -R bSharpCyclist/training-hub --squash --delete-branch`).
+   - Pull `main`, create an annotated tag `v<versionName>`, and push the tag (`git push origin v<versionName>`).
+   - Watch `.github/workflows/release.yml` finish and verify that `TrainingHub-v<versionName>-release.apk` is attached to the GitHub Release.
+
+## Database & User Data Guardrails
+- `TrainingHubDatabase` is currently at **version 5** (`MIGRATION_1_2` through `MIGRATION_4_5`).
+- Any schema change **must**:
+  1. Increment the Room DB version in `TrainingHubDatabase.kt`.
+  2. Provide a **lossless** `Migration(old, new)` (never use destructive fallback migrations).
+  3. Verify exact SQL (`CREATE TABLE` / `CREATE INDEX` / `ALTER TABLE`) against KSP-generated `TrainingHubDatabase_Impl.java`.
+  4. Add or extend migration verification tests in `app/src/test/java/com/traininghub/app/DatabaseMigrationTest.kt`.
+- Cloud sync resets / cache clears must **never** delete locally recorded user data (`hr_sessions`, `local_rides`, `hc_exports`) or `SecureCredentialStore` keys/settings.
+
+## Hardware & Domain Notes (Do Not Regress)
+- **REP Strive Air Bike (`REP-ABIKE-5500-02041`, FTMS `0x1826`):**
+  - `0x2AD2` (`flags = 0x0BFC`) broadcasts Speed, Cadence, Avg Cadence, Distance, VPR Resistance, Power, Avg Power, Calories, Bike HR, and Elapsed Time.
+  - Firmware reports `0x2AD6` as `10..250 inc 10` while sending unscaled discrete integer VPR levels (`1..8`) in `0x2AD2`. Keep `FtmsIndoorBikeParser.scaleResistanceLevel` and its hardware-packet regression test in `FtmsAirBikeTest.kt` intact.
+- **Dual BLE Concurrency:**
+  - Garmin BLE HRM (`0x180D`, `BleConnectionManager`) and REP Strive Air Bike (`0x1826`, `BleBikeClient`) maintain independent `BluetoothGatt` connections, with automatic fallback to bike-relayed FTMS HR if no strap is directly connected.
+- **Air-Bike Interval Engine (`AirBikeIntervalEngine`):**
+  - Schedule is strictly `Warm-up -> (Sprint -> Easy) x N -> Cool-down` (every sprint `1..N`, including the final sprint, is followed by its configured `EASY` recovery segment with 3-2-1 countdown and phase transition cues).
+- **Air-Bike Targets (`TrainingConfig.kt`):** `80 rpm` target (green highlight) and `85 rpm` level-up signal.
+- **Health Connect:** Keep bidirectional sync intact (reads sleep/stages, RHR, overnight HRV RMSSD, steps/calories, body composition, external workouts; writes lifting workouts with exercises, air-bike rides with VPR/distance/calories, and 1 Hz HR streams).
+
+## Cloud VM Build Tips
+- JDK and Android SDK (`/opt/android-sdk`, including `android-36` and `build-tools/35.0.0`) are preinstalled in the cloud VM.
+- If `repo.maven.apache.org` returns HTTP `429` rate limits, configure Google's official Maven Central mirror (`https://maven-central.storage-download.googleapis.com/maven2`) in `~/.gradle/init.d/maven-mirror.init.gradle.kts` rather than editing `settings.gradle.kts`.
