@@ -71,6 +71,7 @@ import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BlePermissionsHelper
 import com.traininghub.app.data.ble.HrRecordingState
+import com.traininghub.app.data.local.BodyMeasurementEntity
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.HealthConnectRecoverySummary
@@ -79,6 +80,7 @@ import com.traininghub.app.domain.model.MainLiftSummary
 import com.traininghub.app.domain.model.RideSummaryRow
 import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
+import com.traininghub.app.ui.components.BodyweightLogDialog
 import com.traininghub.app.ui.components.ChartLegend
 import com.traininghub.app.ui.components.ChartReferenceLine
 import com.traininghub.app.ui.components.Formatters
@@ -95,6 +97,7 @@ import kotlin.math.roundToInt
 @Composable
 fun DashboardScreen(
     data: DashboardData,
+    bodyMeasurements: List<BodyMeasurementEntity> = emptyList(),
     isSyncing: Boolean,
     lastSyncEpochMs: Long,
     syncMessage: String?,
@@ -117,9 +120,12 @@ fun DashboardScreen(
     onRideClick: (String) -> Unit,
     onAskCoachWorkout: (WorkoutLogRow) -> Unit,
     onShareWorkoutToHealthConnect: (WorkoutLogRow) -> Unit = {},
-    onShareHrSessionToHealthConnect: (WorkoutHrDetail) -> Unit = {}
+    onShareHrSessionToHealthConnect: (WorkoutHrDetail) -> Unit = {},
+    onLogBodyweight: (weightLb: Double, dateIso: String) -> Unit = { _, _ -> },
+    onDeleteBodyweight: (dateIso: String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    var showBodyweightDialog by remember { mutableStateOf(false) }
     val recordingPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -276,7 +282,10 @@ fun DashboardScreen(
 
             // 3. Weekly Volume & Frequency
             item {
-                WeeklyVolumeSection(data = data)
+                WeeklyVolumeSection(
+                    data = data,
+                    onLogBodyweightClick = { showBodyweightDialog = true }
+                )
             }
 
             // 4. Air-Bike Intervals (Charts + Tappable Rides Table)
@@ -356,6 +365,16 @@ fun DashboardScreen(
 
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
+
+    if (showBodyweightDialog) {
+        BodyweightLogDialog(
+            latestWeightLb = data.latestBodyweightLb,
+            history = bodyMeasurements,
+            onDismiss = { showBodyweightDialog = false },
+            onSaveWeighIn = onLogBodyweight,
+            onDeleteWeighIn = onDeleteBodyweight
+        )
     }
 }
 
@@ -626,7 +645,10 @@ private fun MainLiftSummaryTable(rows: List<MainLiftSummary>) {
 }
 
 @Composable
-private fun WeeklyVolumeSection(data: DashboardData) {
+private fun WeeklyVolumeSection(
+    data: DashboardData,
+    onLogBodyweightClick: () -> Unit = {}
+) {
     val recentWeeks = remember(data.weeklyStats) { data.weeklyStats.takeLast(14) }
     val sessionEntries = remember(recentWeeks) {
         recentWeeks.map { w ->
@@ -656,13 +678,28 @@ private fun WeeklyVolumeSection(data: DashboardData) {
     }
 
     SectionCard {
-        Text("Weekly volume & frequency", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Weekly volume & frequency",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onLogBodyweightClick) {
+                Text(
+                    text = data.latestBodyweightLb?.let { "${"%.1f".format(it)} lb · Log BW" } ?: "Log BW",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
         val bwNote = data.latestBodyweightLb?.let {
-            " Latest Hevy bodyweight: ${"%.1f".format(it)} lb (${data.latestBodyweightDate})."
+            " Latest bodyweight: ${"%.1f".format(it)} lb (${data.latestBodyweightDate})."
         }.orEmpty()
         Text(
-            text = "Monday-start weeks. Total volume matches Hevy (all sets incl. warm-ups + Hevy bodyweight on weighted dips/pull-ups).$bwNote",
+            text = "Monday-start weeks. Preserves original Hevy history volume while applying smart per-hand, Tonal & bodyweight math on new workouts.$bwNote",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -671,8 +708,8 @@ private fun WeeklyVolumeSection(data: DashboardData) {
         Spacer(Modifier.height(4.dp))
         ChartLegend(
             items = listOf(
-                "Lifting (Hevy)" to ChartPalette.SeriesBlue,
-                "Air bike (Strava)" to ChartPalette.SeriesOrange
+                "Lifting" to ChartPalette.SeriesBlue,
+                "Air bike" to ChartPalette.SeriesOrange
             )
         )
         Spacer(Modifier.height(6.dp))

@@ -11,6 +11,7 @@ import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingHubDatabase
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
 
@@ -24,6 +25,8 @@ class TrainingHubApp : Application() {
     lateinit var syncRepository: TrainingSyncRepository
         private set
     lateinit var coachRepository: GeminiCoachRepository
+        private set
+    lateinit var exerciseLibraryRepository: ExerciseLibraryRepository
         private set
     lateinit var bleConnectionManager: BleConnectionManager
         private set
@@ -59,6 +62,11 @@ class TrainingHubApp : Application() {
             dao = database.trainingDao(),
             credentials = credentials,
             geminiApi = geminiApi
+        )
+        exerciseLibraryRepository = ExerciseLibraryRepository(
+            context = this,
+            dao = database.trainingDao(),
+            credentials = credentials
         )
         bleConnectionManager = BleConnectionManager(
             context = this,

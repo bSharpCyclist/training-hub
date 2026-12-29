@@ -36,11 +36,12 @@ class DatabaseMigrationTest {
             .map { it.name }
 
     @Test
-    fun `migrations form a contiguous chain from v1 to v5`() {
+    fun `migrations form a contiguous chain from v1 to v6`() {
         val m12 = TrainingHubDatabase.MIGRATION_1_2
         val m23 = TrainingHubDatabase.MIGRATION_2_3
         val m34 = TrainingHubDatabase.MIGRATION_3_4
         val m45 = TrainingHubDatabase.MIGRATION_4_5
+        val m56 = TrainingHubDatabase.MIGRATION_5_6
         assertEquals(1, m12.startVersion)
         assertEquals(2, m12.endVersion)
         assertEquals(m12.endVersion, m23.startVersion)
@@ -49,6 +50,8 @@ class DatabaseMigrationTest {
         assertEquals(4, m34.endVersion)
         assertEquals(m34.endVersion, m45.startVersion)
         assertEquals(5, m45.endVersion)
+        assertEquals(m45.endVersion, m56.startVersion)
+        assertEquals(6, m56.endVersion)
     }
 
     @Test
@@ -267,5 +270,46 @@ class DatabaseMigrationTest {
             "CREATE INDEX IF NOT EXISTS `index_local_rides_startEpochMs` ON `local_rides` (`startEpochMs`)",
             executedSql[1].trim()
         )
+    }
+
+    @Test
+    fun `MIGRATION_5_6 losslessly adds v6 columns with defaults matching Room schema`() {
+        val migration = TrainingHubDatabase.MIGRATION_5_6
+        val executedSql = recordMigrationSql(migration)
+
+        assertEquals("Expected 21 ALTER TABLE ADD COLUMN statements", 21, executedSql.size)
+
+        val joinedUpper = executedSql.joinToString("\n").uppercase()
+        assertFalse("Migration must never DROP tables", joinedUpper.contains("DROP TABLE"))
+        assertFalse("Migration must never DELETE rows", joinedUpper.contains("DELETE FROM"))
+        assertFalse("Migration must never TRUNCATE data", joinedUpper.contains("TRUNCATE"))
+        assertTrue("All statements must be ALTER TABLE ADD COLUMN", executedSql.all {
+            it.trim().startsWith("ALTER TABLE `") && it.contains("ADD COLUMN `")
+        })
+
+        val expectedStatements = listOf(
+            "ALTER TABLE `workouts` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'",
+            "ALTER TABLE `workouts` ADD COLUMN `routineId` TEXT",
+            "ALTER TABLE `workouts` ADD COLUMN `isInProgress` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `workout_sets` ADD COLUMN `loadBasis` TEXT NOT NULL DEFAULT 'LEGACY_HEVY'",
+            "ALTER TABLE `workout_sets` ADD COLUMN `bodyweightFactor` REAL NOT NULL DEFAULT 1.0",
+            "ALTER TABLE `workout_sets` ADD COLUMN `side` TEXT",
+            "ALTER TABLE `workout_sets` ADD COLUMN `completedAtEpochMs` INTEGER",
+            "ALTER TABLE `workout_sets` ADD COLUMN `isCompleted` INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `loadBasis` TEXT NOT NULL DEFAULT 'TOTAL_LOAD'",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `bodyweightFactor` REAL NOT NULL DEFAULT 1.0",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `implementWeightLb` REAL",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `tonalAttachment` TEXT",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `variantTag` TEXT",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `secondaryMusclesJson` TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `defaultRestSeconds` INTEGER NOT NULL DEFAULT 90",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `notes` TEXT",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `isArchived` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `exercise_templates` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'",
+            "ALTER TABLE `body_measurements` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'",
+            "ALTER TABLE `routine_folders` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'",
+            "ALTER TABLE `routines` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'"
+        )
+        assertEquals(expectedStatements, executedSql.map { it.trim() })
     }
 }

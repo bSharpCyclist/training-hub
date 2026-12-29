@@ -54,9 +54,11 @@ class BackupRepository(
             null
         }
 
+        val completedWorkouts = dao.getAllWorkouts().filter { !it.isInProgress }
+        val inProgressWorkoutIds = dao.getAllWorkouts().filter { it.isInProgress }.map { it.id }.toSet()
         val snapshot = BackupDatabaseSnapshot(
-            workouts = dao.getAllWorkouts().map { it.toBackup() },
-            workoutSets = dao.getAllSets().map { it.toBackup() },
+            workouts = completedWorkouts.map { it.toBackup() },
+            workoutSets = dao.getAllSets().filter { it.workoutId !in inProgressWorkoutIds }.map { it.toBackup() },
             exerciseTemplates = dao.getAllExerciseTemplates().map { it.toBackup() },
             bodyMeasurements = dao.getAllBodyMeasurements().map { it.toBackup() },
             routineFolders = dao.getAllRoutineFolders().map { it.toBackup() },

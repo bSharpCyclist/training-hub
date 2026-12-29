@@ -56,7 +56,7 @@ class BackupRestoreTest {
     fun `backup schema covers all 17 Room entities with 1-to-1 field parity`() {
         assertEquals(
             "CURRENT_DB_SCHEMA_VERSION must match latest Room migration",
-            TrainingHubDatabase.MIGRATION_4_5.endVersion,
+            TrainingHubDatabase.MIGRATION_5_6.endVersion,
             CURRENT_DB_SCHEMA_VERSION
         )
 
@@ -422,8 +422,8 @@ class BackupRestoreTest {
         val rawJson = """
             {
               "formatVersion": 1,
-              "dbSchemaVersion": 6,
-              "appVersionName": "1.1.0",
+              "dbSchemaVersion": ${CURRENT_DB_SCHEMA_VERSION + 1},
+              "appVersionName": "1.2.0",
               "deviceLabel": "Pixel Tablet",
               "futureTopLevelField": "ignored",
               "database": {

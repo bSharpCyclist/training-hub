@@ -30,7 +30,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 const val CURRENT_BACKUP_FORMAT_VERSION = 1
-const val CURRENT_DB_SCHEMA_VERSION = 5
+const val CURRENT_DB_SCHEMA_VERSION = 6
 const val MIN_BACKUP_PASSPHRASE_LENGTH = 6
 
 enum class RestoreMode {
@@ -136,7 +136,10 @@ data class BackupWorkout(
     val endTimeIso: String,
     val startEpochMs: Long,
     val endEpochMs: Long,
-    val updatedAtIso: String? = null
+    val updatedAtIso: String? = null,
+    val source: String = "HEVY",
+    val routineId: String? = null,
+    val isInProgress: Boolean = false
 )
 
 @Serializable
@@ -159,7 +162,12 @@ data class BackupWorkoutSet(
     val reps: Int? = null,
     val rpe: Double? = null,
     val durationSeconds: Int? = null,
-    val distanceMeters: Double? = null
+    val distanceMeters: Double? = null,
+    val loadBasis: String = "LEGACY_HEVY",
+    val bodyweightFactor: Double = 1.0,
+    val side: String? = null,
+    val completedAtEpochMs: Long? = null,
+    val isCompleted: Boolean = true
 )
 
 @Serializable
@@ -169,21 +177,33 @@ data class BackupExerciseTemplate(
     val type: String,
     val primaryMuscleGroup: String? = null,
     val equipment: String? = null,
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val loadBasis: String = "TOTAL_LOAD",
+    val bodyweightFactor: Double = 1.0,
+    val implementWeightLb: Double? = null,
+    val tonalAttachment: String? = null,
+    val variantTag: String? = null,
+    val secondaryMusclesJson: String = "[]",
+    val defaultRestSeconds: Int = 90,
+    val notes: String? = null,
+    val isArchived: Boolean = false,
+    val source: String = "HEVY"
 )
 
 @Serializable
 data class BackupBodyMeasurement(
     val date: String,
     val weightKg: Double,
-    val weightLb: Double
+    val weightLb: Double,
+    val source: String = "HEVY"
 )
 
 @Serializable
 data class BackupRoutineFolder(
     val id: Int,
     val indexOrder: Int,
-    val title: String
+    val title: String,
+    val source: String = "HEVY"
 )
 
 @Serializable
@@ -193,7 +213,8 @@ data class BackupRoutine(
     val folderId: Int? = null,
     val notes: String? = null,
     val updatedAtIso: String? = null,
-    val exercisesJson: String
+    val exercisesJson: String,
+    val source: String = "HEVY"
 )
 
 @Serializable
@@ -437,41 +458,49 @@ data class BackupRestoreResult(
 // --- Entity <-> DTO Mappers ---
 
 fun WorkoutEntity.toBackup() = BackupWorkout(
-    id, title, description, startTimeIso, endTimeIso, startEpochMs, endEpochMs, updatedAtIso
+    id, title, description, startTimeIso, endTimeIso, startEpochMs, endEpochMs, updatedAtIso,
+    source, routineId, isInProgress
 )
 
 fun BackupWorkout.toEntity() = WorkoutEntity(
-    id, title, description, startTimeIso, endTimeIso, startEpochMs, endEpochMs, updatedAtIso
+    id, title, description, startTimeIso, endTimeIso, startEpochMs, endEpochMs, updatedAtIso,
+    source, routineId, isInProgress = false
 )
 
 fun WorkoutSetEntity.toBackup() = BackupWorkoutSet(
     id, workoutId, workoutTitle, startTimeIso, endTimeIso, startEpochMs, endEpochMs,
     exerciseIndex, exerciseTitle, exerciseTemplateId, exerciseType, exerciseNotes,
-    setIndex, setType, weightKg, reps, rpe, durationSeconds, distanceMeters
+    setIndex, setType, weightKg, reps, rpe, durationSeconds, distanceMeters,
+    loadBasis, bodyweightFactor, side, completedAtEpochMs, isCompleted
 )
 
 fun BackupWorkoutSet.toEntity() = WorkoutSetEntity(
     id, workoutId, workoutTitle, startTimeIso, endTimeIso, startEpochMs, endEpochMs,
     exerciseIndex, exerciseTitle, exerciseTemplateId, exerciseType, exerciseNotes,
-    setIndex, setType, weightKg, reps, rpe, durationSeconds, distanceMeters
+    setIndex, setType, weightKg, reps, rpe, durationSeconds, distanceMeters,
+    loadBasis, bodyweightFactor, side, completedAtEpochMs, isCompleted
 )
 
 fun ExerciseTemplateEntity.toBackup() = BackupExerciseTemplate(
-    id, title, type, primaryMuscleGroup, equipment, isCustom
+    id, title, type, primaryMuscleGroup, equipment, isCustom,
+    loadBasis, bodyweightFactor, implementWeightLb, tonalAttachment, variantTag,
+    secondaryMusclesJson, defaultRestSeconds, notes, isArchived, source
 )
 
 fun BackupExerciseTemplate.toEntity() = ExerciseTemplateEntity(
-    id, title, type, primaryMuscleGroup, equipment, isCustom
+    id, title, type, primaryMuscleGroup, equipment, isCustom,
+    loadBasis, bodyweightFactor, implementWeightLb, tonalAttachment, variantTag,
+    secondaryMusclesJson, defaultRestSeconds, notes, isArchived, source
 )
 
-fun BodyMeasurementEntity.toBackup() = BackupBodyMeasurement(date, weightKg, weightLb)
-fun BackupBodyMeasurement.toEntity() = BodyMeasurementEntity(date, weightKg, weightLb)
+fun BodyMeasurementEntity.toBackup() = BackupBodyMeasurement(date, weightKg, weightLb, source)
+fun BackupBodyMeasurement.toEntity() = BodyMeasurementEntity(date, weightKg, weightLb, source)
 
-fun RoutineFolderEntity.toBackup() = BackupRoutineFolder(id, indexOrder, title)
-fun BackupRoutineFolder.toEntity() = RoutineFolderEntity(id, indexOrder, title)
+fun RoutineFolderEntity.toBackup() = BackupRoutineFolder(id, indexOrder, title, source)
+fun BackupRoutineFolder.toEntity() = RoutineFolderEntity(id, indexOrder, title, source)
 
-fun RoutineEntity.toBackup() = BackupRoutine(id, title, folderId, notes, updatedAtIso, exercisesJson)
-fun BackupRoutine.toEntity() = RoutineEntity(id, title, folderId, notes, updatedAtIso, exercisesJson)
+fun RoutineEntity.toBackup() = BackupRoutine(id, title, folderId, notes, updatedAtIso, exercisesJson, source)
+fun BackupRoutine.toEntity() = RoutineEntity(id, title, folderId, notes, updatedAtIso, exercisesJson, source)
 
 fun StravaRideEntity.toBackup() = BackupStravaRide(
     rideId, name, gearId, startLocalIso, startEpochMs, movingTimeSec, distanceMeters,

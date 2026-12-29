@@ -58,6 +58,8 @@ import com.traininghub.app.ui.airbike.AirBikeRideScreen
 import com.traininghub.app.ui.coach.CoachScreen
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.DashboardScreen
+import com.traininghub.app.ui.exercises.ExerciseDetailScreen
+import com.traininghub.app.ui.exercises.ExerciseLibraryScreen
 import com.traininghub.app.ui.ridedetail.RideDetailScreen
 import com.traininghub.app.ui.routines.RoutineReviewScreen
 import com.traininghub.app.ui.routines.RoutinesScreen
@@ -76,6 +78,8 @@ private enum class MainTab(val route: String, val label: String, val icon: Image
 private const val ROUTE_RIDE_DETAIL = "ride_detail"
 private const val ROUTE_ROUTINE_REVIEW = "routine_review"
 private const val ROUTE_AIRBIKE_RIDE = "airbike_ride"
+private const val ROUTE_EXERCISE_LIBRARY = "exercise_library"
+private const val ROUTE_EXERCISE_DETAIL = "exercise_detail"
 
 class MainActivity : ComponentActivity() {
 
@@ -86,6 +90,7 @@ class MainActivity : ComponentActivity() {
             credentials = app.credentials,
             syncRepo = app.syncRepository,
             coachRepo = app.coachRepository,
+            exerciseLibraryRepo = app.exerciseLibraryRepository,
             stravaAuth = app.stravaAuth,
             bleManager = app.bleConnectionManager,
             hrRecorder = app.hrRecordingController,
@@ -206,6 +211,10 @@ private fun TrainingHubRoot(
     val folders by viewModel.routineFolders.collectAsState()
     val routines by viewModel.routines.collectAsState()
     val templates by viewModel.exerciseTemplates.collectAsState()
+    val bodyMeasurements by viewModel.bodyMeasurements.collectAsState()
+    val exercisePrSummaries by viewModel.exercisePrSummaries.collectAsState()
+    val activeExerciseDetail by viewModel.activeExerciseDetail.collectAsState()
+    val exerciseStatusBanner by viewModel.exerciseStatusBanner.collectAsState()
     val activeRideDetail by viewModel.activeRideDetail.collectAsState()
     val activeRoutineDraft by viewModel.activeRoutineDraft.collectAsState()
     val isSavingRoutine by viewModel.isSavingRoutine.collectAsState()
@@ -332,6 +341,7 @@ private fun TrainingHubRoot(
                 composable(MainTab.Dashboard.route) {
                     DashboardScreen(
                         data = dashboardData,
+                        bodyMeasurements = bodyMeasurements,
                         isSyncing = isSyncing,
                         lastSyncEpochMs = settingsState.lastSyncEpochMs,
                         syncMessage = syncBanner,
@@ -364,6 +374,12 @@ private fun TrainingHubRoot(
                         },
                         onShareHrSessionToHealthConnect = { hrSession ->
                             viewModel.shareStandaloneHrToHealthConnect(hrSession)
+                        },
+                        onLogBodyweight = { lb, date ->
+                            viewModel.logLocalBodyweight(lb, date)
+                        },
+                        onDeleteBodyweight = { date ->
+                            viewModel.deleteLocalBodyweight(date)
                         }
                     )
                 }
@@ -456,6 +472,8 @@ private fun TrainingHubRoot(
                     RoutinesScreen(
                         folders = folders,
                         routines = routines,
+                        exerciseCount = templates.count { !it.isArchived },
+                        onOpenExerciseLibrary = { navController.navigate(ROUTE_EXERCISE_LIBRARY) },
                         onEditRoutine = { draft ->
                             viewModel.setRoutineDraftForReview(draft)
                             navController.navigate(ROUTE_ROUTINE_REVIEW)
@@ -467,6 +485,70 @@ private fun TrainingHubRoot(
                         onAskCoachToAdjust = { routine, folderName ->
                             viewModel.prepareAdjustRoutineCoachPrompt(routine, folderName)
                             navigateToTab(MainTab.Coach)
+                        }
+                    )
+                }
+
+                composable(ROUTE_EXERCISE_LIBRARY) {
+                    ExerciseLibraryScreen(
+                        templates = templates,
+                        prSummaries = exercisePrSummaries,
+                        statusMessage = exerciseStatusBanner,
+                        onBack = { navController.popBackStack() },
+                        onSelectExercise = { exId ->
+                            viewModel.openExerciseDetail(exId)
+                            navController.navigate(ROUTE_EXERCISE_DETAIL)
+                        },
+                        onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes ->
+                            viewModel.saveExercise(
+                                existingId = id,
+                                title = title,
+                                equipment = eq,
+                                tonalAttachment = att,
+                                variantTag = variant,
+                                primaryMuscle = muscle,
+                                loadBasis = basis,
+                                bodyweightFactor = bwFactor,
+                                implementWeightLb = barLb,
+                                defaultRestSeconds = restSec,
+                                notes = notes
+                            )
+                        }
+                    )
+                }
+
+                composable(ROUTE_EXERCISE_DETAIL) {
+                    ExerciseDetailScreen(
+                        detail = activeExerciseDetail,
+                        onBack = { navController.popBackStack() },
+                        onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes ->
+                            viewModel.saveExercise(
+                                existingId = id,
+                                title = title,
+                                equipment = eq,
+                                tonalAttachment = att,
+                                variantTag = variant,
+                                primaryMuscle = muscle,
+                                loadBasis = basis,
+                                bodyweightFactor = bwFactor,
+                                implementWeightLb = barLb,
+                                defaultRestSeconds = restSec,
+                                notes = notes
+                            )
+                        },
+                        onCloneToEquipment = { sourceId, newEq, att, variant, newTitle ->
+                            viewModel.cloneExerciseToEquipment(
+                                sourceId = sourceId,
+                                newEquipment = newEq,
+                                newTonalAttachment = att,
+                                newVariantTag = variant,
+                                newTitle = newTitle
+                            ) { _ ->
+                                // activeExerciseDetail automatically updates to the newly created clone
+                            }
+                        },
+                        onToggleArchive = { id, archived ->
+                            viewModel.setExerciseArchived(id, archived)
                         }
                     )
                 }

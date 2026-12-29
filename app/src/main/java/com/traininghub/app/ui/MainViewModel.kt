@@ -21,6 +21,7 @@ import com.traininghub.app.data.ble.HrRecordingController
 import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.healthconnect.HealthConnectStatus
+import com.traininghub.app.data.local.BodyMeasurementEntity
 import com.traininghub.app.data.local.CoachMessageEntity
 import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.local.ExerciseTemplateEntity
@@ -33,12 +34,19 @@ import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingDao
 import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
+import com.traininghub.app.domain.model.ExerciseDetailData
+import com.traininghub.app.domain.model.ExerciseEquipment
+import com.traininghub.app.domain.model.ExercisePrSummary
+import com.traininghub.app.domain.model.LoadBasis
+import com.traininghub.app.domain.model.MuscleGroup
 import com.traininghub.app.domain.model.RideDetailData
 import com.traininghub.app.domain.model.RoutineDraft
+import com.traininghub.app.domain.model.TonalAttachment
 import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.Formatters
@@ -71,6 +79,7 @@ class MainViewModel(
     private val credentials: SecureCredentialStore,
     private val syncRepo: TrainingSyncRepository,
     private val coachRepo: GeminiCoachRepository,
+    private val exerciseLibraryRepo: ExerciseLibraryRepository,
     private val stravaAuth: StravaAuthManager,
     private val bleManager: BleConnectionManager,
     private val hrRecorder: HrRecordingController,
@@ -160,6 +169,43 @@ class MainViewModel(
     val exerciseTemplates: StateFlow<List<ExerciseTemplateEntity>> = dao.observeExerciseTemplates()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val bodyMeasurements: StateFlow<List<BodyMeasurementEntity>> = combine(
+        dao.observeBodyMeasurements(),
+        dao.observeHealthConnectDaily()
+    ) { localBw, hcDaily ->
+        TrainingAnalyticsEngine.mergeBodyweights(localBw, hcDaily)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val exercisePrSummaries: StateFlow<Map<String, ExercisePrSummary>> = combine(
+        dao.observeExerciseTemplates(),
+        dao.observeAllSets(),
+        bodyMeasurements
+    ) { templates, sets, bw ->
+        TrainingAnalyticsEngine.computeAllExercisePrSummaries(
+            templates = templates,
+            allSets = sets,
+            sortedBodyweights = bw
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    private val _selectedExerciseId = MutableStateFlow<String?>(null)
+    val activeExerciseDetail: StateFlow<ExerciseDetailData?> = combine(
+        _selectedExerciseId,
+        dao.observeExerciseTemplates(),
+        dao.observeAllSets(),
+        bodyMeasurements
+    ) { selectedId, templates, sets, bw ->
+        val tpl = selectedId?.let { id -> templates.find { it.id == id } } ?: return@combine null
+        TrainingAnalyticsEngine.computeExerciseDetail(
+            template = tpl,
+            allSets = sets,
+            sortedBodyweights = bw
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _exerciseStatusBanner = MutableStateFlow<String?>(null)
+    val exerciseStatusBanner: StateFlow<String?> = _exerciseStatusBanner.asStateFlow()
+
     val coachMessages: StateFlow<List<CoachMessageEntity>> = _activeThreadId
         .flatMapLatest { tid -> dao.observeCoachMessages(tid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -195,6 +241,11 @@ class MainViewModel(
     val settingsState: StateFlow<SettingsUiState> = _settingsState.asStateFlow()
 
     init {
+        // Seed curated Free Weight / Bodyweight / Tonal catalog & classify legacy Hevy templates once
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { exerciseLibraryRepo.ensureSeededAndClassified() }
+        }
+
         // Open the most recently updated saved Coach thread if any exist
         viewModelScope.launch(Dispatchers.IO) {
             val latest = dao.getAllCoachThreads().firstOrNull()
@@ -1276,6 +1327,104 @@ class MainViewModel(
         }
     }
 
+    // --- Exercise Library & Local Bodyweight Actions ---
+
+    fun openExerciseDetail(exerciseId: String) {
+        _selectedExerciseId.value = exerciseId
+    }
+
+    fun saveExercise(
+        existingId: String?,
+        title: String,
+        equipment: ExerciseEquipment,
+        tonalAttachment: TonalAttachment?,
+        variantTag: String?,
+        primaryMuscle: MuscleGroup,
+        loadBasis: LoadBasis,
+        bodyweightFactor: Double,
+        implementWeightLb: Double?,
+        defaultRestSeconds: Int,
+        notes: String?
+    ) {
+        viewModelScope.launch {
+            val res = exerciseLibraryRepo.saveExercise(
+                existingId = existingId,
+                title = title,
+                equipment = equipment,
+                tonalAttachment = tonalAttachment,
+                variantTag = variantTag,
+                primaryMuscle = primaryMuscle,
+                loadBasis = loadBasis,
+                bodyweightFactor = bodyweightFactor,
+                implementWeightLb = implementWeightLb,
+                defaultRestSeconds = defaultRestSeconds,
+                notes = notes
+            )
+            res.onSuccess { saved ->
+                _exerciseStatusBanner.value = if (existingId == null) {
+                    "Added \"${saved.title}\" (${equipment.displayLabel})"
+                } else {
+                    "Updated \"${saved.title}\""
+                }
+            }.onFailure { err ->
+                _exerciseStatusBanner.value = err.message ?: "Failed to save exercise."
+            }
+        }
+    }
+
+    fun cloneExerciseToEquipment(
+        sourceId: String,
+        newEquipment: ExerciseEquipment,
+        newTonalAttachment: TonalAttachment?,
+        newVariantTag: String?,
+        newTitle: String?,
+        onCloned: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = exerciseLibraryRepo.cloneExerciseForEquipment(
+                sourceId = sourceId,
+                newEquipment = newEquipment,
+                newTonalAttachment = newTonalAttachment,
+                newVariantTag = newVariantTag,
+                newLoadBasis = null,
+                newTitle = newTitle
+            )
+            res.onSuccess { cloned ->
+                _selectedExerciseId.value = cloned.id
+                _exerciseStatusBanner.value = "Created \"${cloned.title}\" (${newEquipment.displayLabel})"
+                onCloned(cloned.id)
+            }.onFailure { err ->
+                _exerciseStatusBanner.value = err.message ?: "Failed to clone exercise."
+            }
+        }
+    }
+
+    fun setExerciseArchived(id: String, archived: Boolean) {
+        viewModelScope.launch {
+            exerciseLibraryRepo.setArchived(id, archived).onSuccess {
+                _exerciseStatusBanner.value = if (archived) "Exercise archived." else "Exercise restored."
+            }
+        }
+    }
+
+    fun logLocalBodyweight(weightLb: Double, dateIso: String) {
+        viewModelScope.launch {
+            exerciseLibraryRepo.logBodyweight(weightLb, dateIso).onSuccess { saved ->
+                _syncBanner.value = "Logged bodyweight ${"%.1f".format(saved.weightLb)} lb for ${saved.date}"
+            }.onFailure { err ->
+                _syncBanner.value = err.message ?: "Could not save bodyweight."
+            }
+        }
+    }
+
+    fun deleteLocalBodyweight(dateIso: String) {
+        viewModelScope.launch {
+            exerciseLibraryRepo.deleteBodyweight(dateIso).onSuccess {
+                _syncBanner.value = "Removed bodyweight entry for $dateIso"
+            }
+        }
+    }
+
     fun clearLocalCache() {
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllTrainingCache()
@@ -1288,7 +1437,7 @@ class MainViewModel(
                 it.copy(
                     lastSyncEpochMs = 0L,
                     lastSyncSummary = "",
-                    statusBanner = "Cloud & Health Connect cache cleared (local BLE HR & Air-Bike rides preserved). Tap Sync Now to re-download."
+                    statusBanner = "Cloud & Health Connect cache cleared (local exercises, bodyweights, BLE HR & Air-Bike rides preserved). Tap Sync Now to re-download."
                 )
             }
         }
@@ -1334,6 +1483,7 @@ class MainViewModel(
         private val credentials: SecureCredentialStore,
         private val syncRepo: TrainingSyncRepository,
         private val coachRepo: GeminiCoachRepository,
+        private val exerciseLibraryRepo: ExerciseLibraryRepository,
         private val stravaAuth: StravaAuthManager,
         private val bleManager: BleConnectionManager,
         private val hrRecorder: HrRecordingController,
@@ -1349,6 +1499,7 @@ class MainViewModel(
                 credentials = credentials,
                 syncRepo = syncRepo,
                 coachRepo = coachRepo,
+                exerciseLibraryRepo = exerciseLibraryRepo,
                 stravaAuth = stravaAuth,
                 bleManager = bleManager,
                 hrRecorder = hrRecorder,
