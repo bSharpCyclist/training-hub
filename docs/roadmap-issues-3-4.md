@@ -180,10 +180,12 @@ flowchart LR
 
 | Option | Works With | Runs On | API Key Needed? | Cloud Server Needed? | Status |
 |---|---|---|---|---|---|
-| **A. Share & Import Loop** | Claude, Gemini, ChatGPT (Mobile & Web) | Your Phone only | No | No | **Active — Phase 2** |
-| **D. In-App Gemini Coach** | Gemini API (in-app chat) | Direct HTTPS to Google AI | Yes (or free AI Studio tier) | No | **Active — Updated Phase 2** |
-| **B. On-Device LAN MCP** | Claude Desktop, Claude Code, Gemini CLI | Phone (while toggled ON) + Home Wi-Fi | No | No | **Future Reference** |
-| **C. Cloud-Bridged MCP** | Claude Mobile/Web, ChatGPT Mobile/Web | Phone + Personal Cloudflare/Tailscale | No | Yes (your own free tier) | **Future Reference** |
+| **A. Share & Import Loop** | Claude, Gemini, ChatGPT (Mobile & Web) | Your Phone only | No | No | **Shipped — Phase 2 (Revisit UX / native plugins later)** |
+| **D. In-App Gemini Coach** | Gemini API (in-app chat) | Direct HTTPS to Google AI | Yes (or free AI Studio tier) | No | **Shipped — Updated Phase 2** |
+| **B. On-Device LAN MCP** | Claude Desktop, Claude Code, Gemini CLI | Phone (while toggled ON) + Home Wi-Fi | No | No | **Revisit — Native AI Plugin Path** |
+| **C. Cloud-Bridged MCP** | Claude Mobile/Web, ChatGPT Mobile/Web | Phone + Personal Cloudflare/Tailscale | No | Yes (your own free tier) | **Revisit — Native AI Plugin Path** |
+
+> **Phase 2 Testing Note:** Option A works end-to-end with mobile AI apps (e.g. ChatGPT), but manually copying/pasting JSON feels technical for everyday users compared to Hevy's native MCP/AI app plugins. Keep Option A + Option D for now, and revisit native plugin / MCP connectivity (Option B / Option C) after the core workout tracker (Phase 3) ships.
 
 ---
 

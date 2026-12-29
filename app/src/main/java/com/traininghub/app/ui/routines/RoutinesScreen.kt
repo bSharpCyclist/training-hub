@@ -282,7 +282,7 @@ fun RoutinesScreen(
                             )
                         }
                         Text(
-                            text = "Share your history, PRs & recovery to your favorite AI app, then paste or share the JSON back to save locally.",
+                            text = "1. Share your history, PRs & recovery to your AI app. 2. Copy or Share the AI's reply back here to review & save locally.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -301,12 +301,17 @@ fun RoutinesScreen(
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Share to AI", maxLines = 1)
+                                Text("1. Share to AI", maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = {
                                     onClearImportError()
-                                    importTextState = ""
+                                    val clip = onReadClipboardText()
+                                    importTextState = if (!clip.isNullOrBlank() && clip.contains("\"exercises\"") && clip.contains("{")) {
+                                        clip
+                                    } else {
+                                        ""
+                                    }
                                     importDialogVisible = true
                                 },
                                 modifier = Modifier.weight(1f),
@@ -314,7 +319,7 @@ fun RoutinesScreen(
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Import Routine", maxLines = 1)
+                                Text("2. Import Reply", maxLines = 1)
                             }
                         }
                     }

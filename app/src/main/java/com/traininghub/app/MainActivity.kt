@@ -670,6 +670,7 @@ private fun TrainingHubRoot(
                         initialDraft = draft,
                         folders = folders,
                         templates = templates,
+                        prSummaries = exercisePrSummaries,
                         hasHevyKey = settingsState.hevyApiKey.isNotBlank(),
                         isSaving = isSavingRoutine,
                         statusMessage = routineSaveStatus,
