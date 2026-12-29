@@ -31,15 +31,19 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -72,6 +76,7 @@ import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BlePermissionsHelper
 import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.local.BodyMeasurementEntity
+import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.HealthConnectRecoverySummary
@@ -98,6 +103,8 @@ import kotlin.math.roundToInt
 fun DashboardScreen(
     data: DashboardData,
     bodyMeasurements: List<BodyMeasurementEntity> = emptyList(),
+    routines: List<RoutineEntity> = emptyList(),
+    isWorkoutActive: Boolean = false,
     isSyncing: Boolean,
     lastSyncEpochMs: Long,
     syncMessage: String?,
@@ -117,6 +124,11 @@ fun DashboardScreen(
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAirBikeRide: () -> Unit = {},
+    onStartBlankWorkout: () -> Unit = {},
+    onStartRoutineWorkout: (RoutineEntity) -> Unit = {},
+    onOpenActiveWorkout: () -> Unit = {},
+    onEditWorkout: (String) -> Unit = {},
+    onDeleteWorkout: (String) -> Unit = {},
     onRideClick: (String) -> Unit,
     onAskCoachWorkout: (WorkoutLogRow) -> Unit,
     onShareWorkoutToHealthConnect: (WorkoutLogRow) -> Unit = {},
@@ -126,6 +138,8 @@ fun DashboardScreen(
 ) {
     val context = LocalContext.current
     var showBodyweightDialog by remember { mutableStateOf(false) }
+    var showStartWorkoutDialog by remember { mutableStateOf(false) }
+    var deletingWorkout by remember { mutableStateOf<WorkoutLogRow?>(null) }
     val recordingPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -325,16 +339,36 @@ fun DashboardScreen(
                 }
             }
 
-            // 5. Recent Workouts Header
+            // 5. Recent Workouts Header + Quick Start Workout Button
             item {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Recent workouts",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (isWorkoutActive) onOpenActiveWorkout()
+                                else showStartWorkoutDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isWorkoutActive) Icons.Default.FitnessCenter else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isWorkoutActive) "Resume" else "Start Workout")
+                        }
+                    }
                     Text(
-                        text = "Recent workouts",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Your 20 most recent Hevy sessions. Direct BLE HR strap streams take priority over Strava summary HR; tap any workout for sets, HR curve, or sharing to Google Health.",
+                        text = "Your 20 most recent workouts. Direct BLE HR strap streams include Exercise Overlays; tap any workout for sets, HR curve, editing, or sharing to Google Health.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -345,7 +379,7 @@ fun DashboardScreen(
                 item {
                     SectionCard {
                         Text(
-                            text = "No Hevy workouts synced yet. Add your Hevy Pro API key in Settings and tap Sync.",
+                            text = "No workouts logged yet. Tap Start Workout above or sync your history in Settings.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -358,6 +392,8 @@ fun DashboardScreen(
                         isSharedToHealthConnect = workout.workoutId in data.sharedToHealthConnectWorkoutIds,
                         isSharingToHealthConnect = sharingHealthConnectKey == "workout_${workout.workoutId}",
                         onShareToHealthConnect = { onShareWorkoutToHealthConnect(workout) },
+                        onEditWorkout = { onEditWorkout(workout.workoutId) },
+                        onDeleteWorkout = { deletingWorkout = workout },
                         onAskCoach = { onAskCoachWorkout(workout) }
                     )
                 }
@@ -374,6 +410,73 @@ fun DashboardScreen(
             onDismiss = { showBodyweightDialog = false },
             onSaveWeighIn = onLogBodyweight,
             onDeleteWeighIn = onDeleteBodyweight
+        )
+    }
+
+    if (showStartWorkoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showStartWorkoutDialog = false },
+            title = { Text("Start Workout") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            showStartWorkoutDialog = false
+                            onStartBlankWorkout()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Start Empty Workout")
+                    }
+                    if (routines.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "Or start from a routine:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        routines.take(8).forEach { r ->
+                            OutlinedButton(
+                                onClick = {
+                                    showStartWorkoutDialog = false
+                                    onStartRoutineWorkout(r)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(r.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showStartWorkoutDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deletingWorkout?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingWorkout = null },
+            title = { Text("Delete Workout?") },
+            text = {
+                Text("Delete \"${target.title}\" (${Formatters.dayWithDow(target.startEpochMs)}) from Training Hub? Any recorded BLE HR session will remain preserved.")
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        onDeleteWorkout(target.workoutId)
+                        deletingWorkout = null
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingWorkout = null }) { Text("Cancel") }
+            }
         )
     }
 }
@@ -1243,6 +1346,8 @@ private fun WorkoutLogCard(
     isSharedToHealthConnect: Boolean = false,
     isSharingToHealthConnect: Boolean = false,
     onShareToHealthConnect: () -> Unit = {},
+    onEditWorkout: () -> Unit = {},
+    onDeleteWorkout: () -> Unit = {},
     onAskCoach: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1266,6 +1371,21 @@ private fun WorkoutLogCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (workout.source == "LOCAL") {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                color = ChartPalette.SeriesEmerald.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "Local",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ChartPalette.SeriesEmerald,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         if (isSharedToHealthConnect) {
                             Spacer(Modifier.width(6.dp))
                             Icon(
@@ -1321,7 +1441,10 @@ private fun WorkoutLogCard(
                     if (workout.hrDetail != null) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Spacer(Modifier.height(10.dp))
-                        WorkoutHrZonesSection(detail = workout.hrDetail)
+                        WorkoutHrZonesSection(
+                            detail = workout.hrDetail,
+                            exerciseBands = workout.exerciseOverlayBands
+                        )
                         Spacer(Modifier.height(10.dp))
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1329,7 +1452,10 @@ private fun WorkoutLogCard(
                     workout.exercises.forEach { ex ->
                         Text(ex.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         val setsLine = ex.sets.joinToString("  ·  ") { s ->
-                            val prefix = if (s.setType == "warmup") "W " else ""
+                            val prefix = buildString {
+                                if (s.setType == "warmup") append("W ")
+                                if (!s.side.isNullOrBlank()) append("${s.side} ")
+                            }
                             val w = Formatters.weightLb(s.weightLb)
                             val rep = when {
                                 s.reps != null -> "×${s.reps}"
@@ -1383,11 +1509,32 @@ private fun WorkoutLogCard(
                             )
                         }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row {
+                            TextButton(onClick = onEditWorkout) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Edit")
+                            }
+                            TextButton(onClick = onDeleteWorkout) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                         TextButton(onClick = onAskCoach) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Ask Gemini for feedback")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Ask Coach")
                         }
                     }
                 }

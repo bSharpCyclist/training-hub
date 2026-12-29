@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,6 +82,7 @@ fun RoutinesScreen(
     folders: List<RoutineFolderEntity>,
     routines: List<RoutineEntity>,
     exerciseCount: Int = 0,
+    isWorkoutActive: Boolean = false,
     hasGeminiKey: Boolean = false,
     statusBanner: String? = null,
     importError: String? = null,
@@ -89,6 +91,8 @@ fun RoutinesScreen(
     onDismissBanner: () -> Unit = {},
     onClearImportError: () -> Unit = {},
     onOpenExerciseLibrary: () -> Unit = {},
+    onStartBlankWorkout: () -> Unit = {},
+    onStartRoutineWorkout: (RoutineEntity) -> Unit = {},
     onEditRoutine: (RoutineDraft) -> Unit,
     onCreateBlankRoutine: () -> Unit,
     onDuplicateRoutine: (String) -> Unit,
@@ -326,6 +330,17 @@ fun RoutinesScreen(
                 }
             }
 
+            item(key = "quick_start_workout_btn") {
+                Button(
+                    onClick = onStartBlankWorkout,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isWorkoutActive) "Resume Active Workout" else "Start Empty Workout")
+                }
+            }
+
             if (orderedSections.isEmpty()) {
                 item(key = "empty_routines_card") {
                     Card(
@@ -372,6 +387,7 @@ fun RoutinesScreen(
                                 routine = routine,
                                 folderTitle = folderTitle,
                                 hasGeminiKey = hasGeminiKey,
+                                onStartWorkout = { onStartRoutineWorkout(routine) },
                                 onEdit = { exercises ->
                                     onEditRoutine(
                                         RoutineDraft(
@@ -654,6 +670,7 @@ private fun RoutineCard(
     routine: RoutineEntity,
     folderTitle: String,
     hasGeminiKey: Boolean,
+    onStartWorkout: () -> Unit,
     onEdit: (List<HevyRoutineExerciseDto>) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -719,12 +736,14 @@ private fun RoutineCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onShareToAiAdjust) {
-                Icon(
-                    Icons.Default.AutoAwesome,
-                    contentDescription = "Ask AI to adjust",
-                    tint = MaterialTheme.colorScheme.primary
-                )
+            FilledTonalButton(
+                onClick = onStartWorkout,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(start = 6.dp)
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Start workout", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(2.dp))
+                Text("Start", style = MaterialTheme.typography.labelMedium)
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
@@ -738,6 +757,14 @@ private fun RoutineCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Start Workout") },
+                        leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onStartWorkout()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Edit Routine") },
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },

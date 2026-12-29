@@ -66,6 +66,25 @@ interface TrainingDao {
         }
     }
 
+    @Query("SELECT * FROM workouts WHERE id = :id")
+    suspend fun getWorkoutById(id: String): WorkoutEntity?
+
+    @Query("SELECT * FROM workouts WHERE isInProgress = 1 ORDER BY startEpochMs DESC LIMIT 1")
+    suspend fun getInProgressWorkout(): WorkoutEntity?
+
+    @Query("DELETE FROM workouts WHERE id = :workoutId")
+    suspend fun deleteWorkoutById(workoutId: String)
+
+    @Query("UPDATE hr_sessions SET linkedWorkoutId = NULL WHERE linkedWorkoutId = :workoutId")
+    suspend fun unlinkHrSessionsForWorkout(workoutId: String)
+
+    @Transaction
+    suspend fun deleteWorkoutAndSets(workoutId: String) {
+        deleteSetsForWorkouts(listOf(workoutId))
+        deleteWorkoutById(workoutId)
+        unlinkHrSessionsForWorkout(workoutId)
+    }
+
     @Query("DELETE FROM workouts")
     suspend fun clearWorkouts()
 

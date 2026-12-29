@@ -42,6 +42,7 @@ class BleRecordingService : Service() {
         val app = application as TrainingHubApp
         val hrController = app.hrRecordingController
         val bikeController = app.airBikeRecordingController
+        val workoutController = app.activeWorkoutController
 
         when (intent?.action) {
             ACTION_STOP -> {
@@ -60,10 +61,11 @@ class BleRecordingService : Service() {
                 ensureNotificationChannel()
                 val initial = buildNotification(
                     hrState = hrController.recordingState.value,
-                    bikeState = bikeController.state.value
+                    bikeState = bikeController.state.value,
+                    workoutState = workoutController.state.value
                 )
                 startForegroundCompat(initial)
-                startObservingState(hrController, bikeController)
+                startObservingState(hrController, bikeController, workoutController)
                 return START_STICKY
             }
         }
@@ -71,15 +73,21 @@ class BleRecordingService : Service() {
 
     private fun startObservingState(
         hrController: HrRecordingController,
-        bikeController: AirBikeRecordingController
+        bikeController: AirBikeRecordingController,
+        workoutController: com.traininghub.app.data.workout.ActiveWorkoutController
     ) {
         observerJob?.cancel()
         observerJob = serviceScope.launch {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            combine(hrController.recordingState, bikeController.state) { hr, bike ->
-                hr to bike
-            }.collect { (hrState, bikeState) ->
-                if (!hrState.isRecording && !bikeState.isRecording) {
+            combine(
+                hrController.recordingState,
+                bikeController.state,
+                workoutController.state
+            ) { hr, bike, wk ->
+                Triple(hr, bike, wk)
+            }.collect { (hrState, bikeState, wkState) ->
+                val activeLiveWorkout = wkState.isActive && !wkState.isEditingCompleted
+                if (!hrState.isRecording && !bikeState.isRecording && !activeLiveWorkout) {
                     stopForegroundCompat()
                     stopSelf()
                     return@collect
@@ -87,7 +95,7 @@ class BleRecordingService : Service() {
                 val now = System.currentTimeMillis()
                 if (now - lastNotificationUpdateMs >= 900L) {
                     lastNotificationUpdateMs = now
-                    nm.notify(NOTIFICATION_ID, buildNotification(hrState, bikeState))
+                    nm.notify(NOTIFICATION_ID, buildNotification(hrState, bikeState, wkState))
                 }
             }
         }
@@ -119,7 +127,7 @@ class BleRecordingService : Service() {
                     "Live BLE Workout Recording",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Shows live heart rate and air-bike metrics while recording BLE workouts."
+                    description = "Shows live workout, rest timer, heart rate, and air-bike metrics."
                     setShowBadge(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
@@ -130,7 +138,8 @@ class BleRecordingService : Service() {
 
     private fun buildNotification(
         hrState: HrRecordingState,
-        bikeState: AirBikeRecordingState
+        bikeState: AirBikeRecordingState,
+        workoutState: com.traininghub.app.data.workout.ActiveWorkoutState
     ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -154,6 +163,7 @@ class BleRecordingService : Service() {
 
         val title: String
         val details: String
+        val activeLiveWorkout = workoutState.isActive && !workoutState.isEditingCompleted
 
         if (bikeState.isRecording) {
             val phaseLabel = bikeState.intervalProgress.phaseTitle
@@ -165,6 +175,23 @@ class BleRecordingService : Service() {
                     append(" · VPR ${FtmsIndoorBikeParser.formatResistanceValue(it)}")
                 }
                 if (bikeState.isPaused) append(" · PAUSED")
+            }
+        } else if (activeLiveWorkout) {
+            title = buildString {
+                append(workoutState.title.ifBlank { "Active Workout" })
+                if (workoutState.restTimer.isRunning) {
+                    append(" · Rest ${Formatters.mmss(workoutState.restTimer.remainingSec)}")
+                }
+            }
+            details = buildString {
+                append(Formatters.mmss(workoutState.elapsedSec))
+                append(" · ${workoutState.completedWorkingSets} sets")
+                if (workoutState.totalVolumeLb > 0L) {
+                    append(" · ${Formatters.commaLong(workoutState.totalVolumeLb)} lb")
+                }
+                if (hrState.isRecording) {
+                    hrState.liveBpm?.let { append(" · $it bpm") }
+                }
             }
         } else {
             val deviceLabel = hrState.deviceName.ifBlank { "Garmin HRM" }
@@ -189,7 +216,7 @@ class BleRecordingService : Service() {
             }
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_hr_notification)
             .setContentTitle(title)
             .setContentText(details)
@@ -199,12 +226,15 @@ class BleRecordingService : Service() {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(
+
+        if (!activeLiveWorkout) {
+            builder.addAction(
                 android.R.drawable.ic_media_pause,
                 "Stop & Save",
                 stopPi
             )
-            .build()
+        }
+        return builder.build()
     }
 
     override fun onDestroy() {
@@ -235,8 +265,11 @@ class BleRecordingService : Service() {
 
         fun stopIfIdle(context: Context) {
             val app = context.applicationContext as? TrainingHubApp ?: return
+            val wk = app.activeWorkoutController.state.value
+            val liveWorkout = wk.isActive && !wk.isEditingCompleted
             if (!app.hrRecordingController.recordingState.value.isRecording &&
-                !app.airBikeRecordingController.state.value.isRecording
+                !app.airBikeRecordingController.state.value.isRecording &&
+                !liveWorkout
             ) {
                 stop(context)
             }

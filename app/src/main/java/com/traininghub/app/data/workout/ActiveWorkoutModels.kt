@@ -1,0 +1,693 @@
+package com.traininghub.app.data.workout
+
+import com.traininghub.app.TrainingConfig
+import com.traininghub.app.data.local.BodyMeasurementEntity
+import com.traininghub.app.data.local.ExerciseTemplateEntity
+import com.traininghub.app.data.local.WorkoutSetEntity
+import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
+import com.traininghub.app.domain.model.ExerciseEquipment
+import com.traininghub.app.domain.model.ExercisePrSummary
+import com.traininghub.app.domain.model.LoadBasis
+import com.traininghub.app.domain.model.PrCategory
+import com.traininghub.app.domain.model.WorkoutExerciseTimelineBand
+import com.traininghub.app.domain.model.WorkoutHrDetail
+import com.traininghub.app.domain.model.WorkoutLogRow
+import com.traininghub.app.domain.model.equipmentBadgeLabel
+import com.traininghub.app.domain.model.equipmentEnum
+import com.traininghub.app.domain.model.loadBasisEnum
+import java.util.UUID
+import kotlin.math.round
+import kotlin.math.roundToLong
+
+data class RestTimerState(
+    val isRunning: Boolean = false,
+    val remainingSec: Int = 0,
+    val totalSec: Int = 0,
+    val exerciseTitle: String = ""
+)
+
+data class ActiveSetItem(
+    val localKey: String = UUID.randomUUID().toString(),
+    val setType: String = "normal", // warmup, normal, dropset, failure
+    val previousLabel: String? = null,
+    val previousWeightLb: Double? = null,
+    val previousReps: Int? = null,
+    val targetLabel: String? = null,
+    val weightLb: Double? = null,
+    val reps: Int? = null,
+    val rpe: Double? = null,
+    val durationSeconds: Int? = null,
+    val side: String? = null, // "L", "R", or null
+    val isCompleted: Boolean = false,
+    val completedAtEpochMs: Long? = null,
+    val prsHit: Set<PrCategory> = emptySet()
+)
+
+data class ActiveExerciseItem(
+    val localKey: String = UUID.randomUUID().toString(),
+    val exerciseTemplateId: String,
+    val title: String,
+    val equipmentBadge: String,
+    val equipment: ExerciseEquipment,
+    val loadBasis: LoadBasis,
+    val bodyweightFactor: Double = 1.0,
+    val supersetId: Int? = null,
+    val restSeconds: Int = 90,
+    val routineNotes: String = "",        // Layer 1: persistent setup/routine cue
+    val previousSessionNote: String? = null, // Last completed workout's live note
+    val sessionNote: String = "",         // Layer 2: editable live workout note
+    val sets: List<ActiveSetItem> = listOf(ActiveSetItem())
+)
+
+data class WorkoutPrAchievement(
+    val exerciseTitle: String,
+    val equipmentBadge: String,
+    val setSummary: String,
+    val categories: Set<PrCategory>
+)
+
+data class ActiveWorkoutState(
+    val isActive: Boolean = false,
+    val isEditingCompleted: Boolean = false,
+    val workoutId: String = "",
+    val routineId: String? = null,
+    val routineTitle: String? = null,
+    val title: String = "Workout",
+    val workoutNotes: String = "",
+    val startedAtMs: Long = 0L,
+    val originalEndAtMs: Long? = null,
+    val elapsedSec: Int = 0,
+    val exercises: List<ActiveExerciseItem> = emptyList(),
+    val focusedExerciseIndex: Int = 0,
+    val restTimer: RestTimerState = RestTimerState(),
+    val totalVolumeLb: Long = 0L,
+    val completedWorkingSets: Int = 0,
+    val totalCompletedSets: Int = 0,
+    val totalPrCount: Int = 0,
+    val canUndo: Boolean = false,
+    val lastUndoDescription: String? = null,
+    val lastPrBanner: String? = null,
+    val hrAutoLinked: Boolean = false
+)
+
+data class CompletedWorkoutSummary(
+    val workoutId: String,
+    val workoutRow: WorkoutLogRow,
+    val prAchievements: List<WorkoutPrAchievement>,
+    val hrDetail: WorkoutHrDetail?,
+    val exerciseBands: List<WorkoutExerciseTimelineBand>,
+    val routineUpdated: Boolean = false,
+    val autoSharedToHealthConnect: Boolean = false
+)
+
+/**
+ * Typed command bus for the Live Active Workout Runner.
+ * Every UI tap AND future Phase 5 voice command dispatches a [WorkoutCommand],
+ * ensuring uniform Undo history, PR detection, rest timer triggers, and Room checkpointing.
+ */
+sealed interface WorkoutCommand {
+    data class UpdateTitle(val title: String) : WorkoutCommand
+    data class UpdateWorkoutNotes(val notes: String) : WorkoutCommand
+    data class FocusExercise(val exerciseIndex: Int) : WorkoutCommand
+    data class UpdateSetValues(
+        val exerciseIndex: Int,
+        val setIndex: Int,
+        val weightLb: Double?,
+        val reps: Int?,
+        val rpe: Double?,
+        val durationSeconds: Int? = null,
+        val side: String? = null
+    ) : WorkoutCommand
+    data class CopyPreviousToSet(val exerciseIndex: Int, val setIndex: Int) : WorkoutCommand
+    data class UpdateSetType(val exerciseIndex: Int, val setIndex: Int, val setType: String) : WorkoutCommand
+    data class ToggleSetCompleted(
+        val exerciseIndex: Int,
+        val setIndex: Int,
+        val nowMs: Long = System.currentTimeMillis()
+    ) : WorkoutCommand
+    data class LogNextSet(
+        val weightLb: Double? = null,
+        val reps: Int? = null,
+        val rpe: Double? = null,
+        val side: String? = null,
+        val nowMs: Long = System.currentTimeMillis()
+    ) : WorkoutCommand
+    data class AddSet(val exerciseIndex: Int) : WorkoutCommand
+    data class DeleteSet(val exerciseIndex: Int, val setIndex: Int) : WorkoutCommand
+    data class UpdateExerciseSessionNote(val exerciseIndex: Int, val note: String) : WorkoutCommand
+    data class UpdateExerciseRestSeconds(val exerciseIndex: Int, val restSeconds: Int) : WorkoutCommand
+    data class SetExerciseSuperset(val exerciseIndex: Int, val supersetId: Int?) : WorkoutCommand
+    data class AddExercise(
+        val template: ExerciseTemplateEntity,
+        val previousSets: List<WorkoutSetEntity> = emptyList(),
+        val previousNote: String? = null
+    ) : WorkoutCommand
+    data class SwapExercise(
+        val exerciseIndex: Int,
+        val newTemplate: ExerciseTemplateEntity,
+        val previousSets: List<WorkoutSetEntity> = emptyList(),
+        val previousNote: String? = null
+    ) : WorkoutCommand
+    data class RemoveExercise(val exerciseIndex: Int) : WorkoutCommand
+    data class MoveExercise(val fromIndex: Int, val toIndex: Int) : WorkoutCommand
+    data class StartRestTimer(val seconds: Int, val exerciseTitle: String) : WorkoutCommand
+    data class AdjustRestTimer(val deltaSec: Int) : WorkoutCommand
+    data object SkipRestTimer : WorkoutCommand
+    data object ClearPrBanner : WorkoutCommand
+    data object Undo : WorkoutCommand
+}
+
+data class ReducerOutcome(
+    val nextState: ActiveWorkoutState,
+    val recordUndoSnapshot: Boolean = false,
+    val undoLabel: String? = null,
+    val startRestSeconds: Int? = null,
+    val restExerciseTitle: String? = null,
+    val shouldCheckpoint: Boolean = false
+)
+
+/**
+ * Pure-Kotlin state reducer for [ActiveWorkoutController] — 100% JVM unit-testable.
+ */
+object ActiveWorkoutReducer {
+
+    fun reduce(
+        state: ActiveWorkoutState,
+        command: WorkoutCommand,
+        prBaselineByTemplateId: Map<String, ExercisePrSummary>,
+        sortedBodyweights: List<BodyMeasurementEntity>
+    ): ReducerOutcome {
+        if (!state.isActive) return ReducerOutcome(state)
+
+        return when (command) {
+            is WorkoutCommand.UpdateTitle -> ReducerOutcome(
+                nextState = state.copy(title = command.title),
+                shouldCheckpoint = true
+            )
+
+            is WorkoutCommand.UpdateWorkoutNotes -> ReducerOutcome(
+                nextState = state.copy(workoutNotes = command.notes),
+                shouldCheckpoint = true
+            )
+
+            is WorkoutCommand.FocusExercise -> ReducerOutcome(
+                nextState = state.copy(
+                    focusedExerciseIndex = command.exerciseIndex.coerceIn(0, (state.exercises.lastIndex).coerceAtLeast(0))
+                )
+            )
+
+            is WorkoutCommand.UpdateSetValues -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val set = ex.sets.getOrNull(command.setIndex) ?: return ReducerOutcome(state)
+                val updatedSet = set.copy(
+                    weightLb = command.weightLb,
+                    reps = command.reps,
+                    rpe = command.rpe,
+                    durationSeconds = command.durationSeconds,
+                    side = command.side
+                )
+                val nextExercises = replaceSet(state.exercises, command.exerciseIndex, command.setIndex, updatedSet)
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(nextState = recomputed, shouldCheckpoint = set.isCompleted)
+            }
+
+            is WorkoutCommand.CopyPreviousToSet -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val set = ex.sets.getOrNull(command.setIndex) ?: return ReducerOutcome(state)
+                if (set.previousWeightLb == null && set.previousReps == null) return ReducerOutcome(state)
+                val updatedSet = set.copy(
+                    weightLb = set.previousWeightLb ?: set.weightLb,
+                    reps = set.previousReps ?: set.reps
+                )
+                val nextExercises = replaceSet(state.exercises, command.exerciseIndex, command.setIndex, updatedSet)
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
+                    recordUndoSnapshot = true,
+                    undoLabel = "Copied previous set",
+                    shouldCheckpoint = set.isCompleted
+                )
+            }
+
+            is WorkoutCommand.UpdateSetType -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val set = ex.sets.getOrNull(command.setIndex) ?: return ReducerOutcome(state)
+                val updatedSet = set.copy(setType = command.setType)
+                val nextExercises = replaceSet(state.exercises, command.exerciseIndex, command.setIndex, updatedSet)
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
+                    recordUndoSnapshot = true,
+                    undoLabel = "Changed set type",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.ToggleSetCompleted -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val set = ex.sets.getOrNull(command.setIndex) ?: return ReducerOutcome(state)
+                val nowCompleting = !set.isCompleted
+                val filledWeight = if (nowCompleting && set.weightLb == null) set.previousWeightLb else set.weightLb
+                val filledReps = if (nowCompleting && set.reps == null) set.previousReps else set.reps
+                val updatedSet = set.copy(
+                    weightLb = filledWeight,
+                    reps = filledReps,
+                    isCompleted = nowCompleting,
+                    completedAtEpochMs = if (nowCompleting) (set.completedAtEpochMs ?: command.nowMs) else null,
+                    prsHit = if (nowCompleting) set.prsHit else emptySet()
+                )
+                val nextExercises = replaceSet(state.exercises, command.exerciseIndex, command.setIndex, updatedSet)
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                val newSetPrs = recomputed.exercises[command.exerciseIndex].sets[command.setIndex].prsHit
+                val prBanner = if (nowCompleting && newSetPrs.isNotEmpty()) {
+                    "New PR on ${ex.title}: ${newSetPrs.joinToString(" + ") { it.label }}!"
+                } else {
+                    recomputed.lastPrBanner
+                }
+
+                // Auto-start rest timer on completed working sets (only in live mode, not when editing past workout)
+                val shouldStartRest = nowCompleting && !state.isEditingCompleted &&
+                    ex.restSeconds > 0 && updatedSet.setType != "warmup"
+
+                ReducerOutcome(
+                    nextState = recomputed.copy(lastPrBanner = prBanner),
+                    recordUndoSnapshot = true,
+                    undoLabel = if (nowCompleting) "Completed ${ex.title} set" else "Unchecked ${ex.title} set",
+                    startRestSeconds = if (shouldStartRest) ex.restSeconds else null,
+                    restExerciseTitle = if (shouldStartRest) ex.title else null,
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.LogNextSet -> {
+                if (state.exercises.isEmpty()) return ReducerOutcome(state)
+                val exIdx = state.focusedExerciseIndex.coerceIn(0, state.exercises.lastIndex)
+                val ex = state.exercises[exIdx]
+                val nextIncompleteIdx = ex.sets.indexOfFirst { !it.isCompleted }
+                val workingState: ActiveWorkoutState
+                val targetSetIdx: Int
+                if (nextIncompleteIdx >= 0) {
+                    workingState = state
+                    targetSetIdx = nextIncompleteIdx
+                } else {
+                    // Auto-append a new set if all existing sets are already completed
+                    val addedOutcome = reduce(state, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights)
+                    workingState = addedOutcome.nextState
+                    targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                }
+                val curSet = workingState.exercises[exIdx].sets[targetSetIdx]
+                val updated = curSet.copy(
+                    weightLb = command.weightLb ?: curSet.weightLb ?: curSet.previousWeightLb,
+                    reps = command.reps ?: curSet.reps ?: curSet.previousReps,
+                    rpe = command.rpe ?: curSet.rpe,
+                    side = command.side ?: curSet.side
+                )
+                val withValues = workingState.copy(
+                    exercises = replaceSet(workingState.exercises, exIdx, targetSetIdx, updated)
+                )
+                reduce(
+                    state = withValues,
+                    command = WorkoutCommand.ToggleSetCompleted(exIdx, targetSetIdx, command.nowMs),
+                    prBaselineByTemplateId = prBaselineByTemplateId,
+                    sortedBodyweights = sortedBodyweights
+                )
+            }
+
+            is WorkoutCommand.AddSet -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val last = ex.sets.lastOrNull()
+                val nextSide = if (ex.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE) {
+                    when (last?.side) {
+                        "L" -> "R"
+                        "R" -> "L"
+                        else -> "L"
+                    }
+                } else null
+                val newSet = ActiveSetItem(
+                    setType = if (last?.setType == "warmup") "normal" else (last?.setType ?: "normal"),
+                    weightLb = last?.weightLb,
+                    reps = last?.reps,
+                    durationSeconds = last?.durationSeconds,
+                    side = nextSide,
+                    isCompleted = false
+                )
+                val nextExercises = state.exercises.toMutableList()
+                nextExercises[command.exerciseIndex] = ex.copy(sets = ex.sets + newSet)
+                ReducerOutcome(
+                    nextState = state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    recordUndoSnapshot = true,
+                    undoLabel = "Added set to ${ex.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.DeleteSet -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                if (ex.sets.size <= 1 || command.setIndex !in ex.sets.indices) return ReducerOutcome(state)
+                val nextSets = ex.sets.toMutableList().apply { removeAt(command.setIndex) }
+                val nextExercises = state.exercises.toMutableList()
+                nextExercises[command.exerciseIndex] = ex.copy(sets = nextSets)
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
+                    recordUndoSnapshot = true,
+                    undoLabel = "Deleted set from ${ex.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.UpdateExerciseSessionNote -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val nextExercises = state.exercises.toMutableList()
+                nextExercises[command.exerciseIndex] = ex.copy(sessionNote = command.note)
+                ReducerOutcome(
+                    nextState = state.copy(exercises = nextExercises),
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.UpdateExerciseRestSeconds -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val nextExercises = state.exercises.toMutableList()
+                nextExercises[command.exerciseIndex] = ex.copy(restSeconds = command.restSeconds.coerceIn(0, 600))
+                ReducerOutcome(nextState = state.copy(exercises = nextExercises))
+            }
+
+            is WorkoutCommand.SetExerciseSuperset -> {
+                val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val nextExercises = state.exercises.toMutableList()
+                nextExercises[command.exerciseIndex] = ex.copy(supersetId = command.supersetId)
+                ReducerOutcome(
+                    nextState = state.copy(exercises = nextExercises),
+                    recordUndoSnapshot = true,
+                    undoLabel = "Updated superset on ${ex.title}"
+                )
+            }
+
+            is WorkoutCommand.AddExercise -> {
+                val item = buildExerciseItemFromTemplate(
+                    template = command.template,
+                    previousSets = command.previousSets,
+                    previousNote = command.previousNote
+                )
+                val nextExercises = state.exercises + item
+                ReducerOutcome(
+                    nextState = state.copy(
+                        exercises = nextExercises,
+                        focusedExerciseIndex = nextExercises.lastIndex
+                    ),
+                    recordUndoSnapshot = true,
+                    undoLabel = "Added ${item.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.SwapExercise -> {
+                val cur = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val replacement = buildExerciseItemFromTemplate(
+                    template = command.newTemplate,
+                    previousSets = command.previousSets,
+                    previousNote = command.previousNote
+                ).copy(supersetId = cur.supersetId)
+                val nextExercises = state.exercises.toMutableList()
+                nextExercises[command.exerciseIndex] = replacement
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = command.exerciseIndex),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
+                    recordUndoSnapshot = true,
+                    undoLabel = "Swapped ${cur.title} → ${replacement.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.RemoveExercise -> {
+                val cur = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
+                val nextExercises = state.exercises.toMutableList().apply { removeAt(command.exerciseIndex) }
+                val nextFocus = state.focusedExerciseIndex.coerceIn(0, (nextExercises.lastIndex).coerceAtLeast(0))
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises, focusedExerciseIndex = nextFocus),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
+                    recordUndoSnapshot = true,
+                    undoLabel = "Removed ${cur.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.MoveExercise -> {
+                if (command.fromIndex !in state.exercises.indices || command.toIndex !in state.exercises.indices) {
+                    return ReducerOutcome(state)
+                }
+                val nextExercises = state.exercises.toMutableList()
+                val moved = nextExercises.removeAt(command.fromIndex)
+                nextExercises.add(command.toIndex, moved)
+                ReducerOutcome(
+                    nextState = state.copy(exercises = nextExercises, focusedExerciseIndex = command.toIndex),
+                    recordUndoSnapshot = true,
+                    undoLabel = "Reordered ${moved.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.StartRestTimer -> ReducerOutcome(
+                nextState = state.copy(
+                    restTimer = RestTimerState(
+                        isRunning = command.seconds > 0,
+                        remainingSec = command.seconds.coerceAtLeast(0),
+                        totalSec = command.seconds.coerceAtLeast(0),
+                        exerciseTitle = command.exerciseTitle
+                    )
+                ),
+                startRestSeconds = command.seconds.takeIf { it > 0 },
+                restExerciseTitle = command.exerciseTitle
+            )
+
+            is WorkoutCommand.AdjustRestTimer -> {
+                val cur = state.restTimer
+                if (!cur.isRunning) return ReducerOutcome(state)
+                val nextRem = (cur.remainingSec + command.deltaSec).coerceAtLeast(0)
+                val nextTotal = maxOf(cur.totalSec, nextRem)
+                ReducerOutcome(
+                    nextState = state.copy(
+                        restTimer = if (nextRem == 0) RestTimerState() else cur.copy(
+                            remainingSec = nextRem,
+                            totalSec = nextTotal
+                        )
+                    )
+                )
+            }
+
+            is WorkoutCommand.SkipRestTimer -> ReducerOutcome(
+                nextState = state.copy(restTimer = RestTimerState())
+            )
+
+            is WorkoutCommand.ClearPrBanner -> ReducerOutcome(
+                nextState = state.copy(lastPrBanner = null)
+            )
+
+            is WorkoutCommand.Undo -> ReducerOutcome(state) // handled by controller undo stack
+        }
+    }
+
+    fun buildExerciseItemFromTemplate(
+        template: ExerciseTemplateEntity,
+        previousSets: List<WorkoutSetEntity>,
+        previousNote: String?
+    ): ActiveExerciseItem {
+        val basis = template.loadBasisEnum()
+        val isUni = basis == LoadBasis.UNILATERAL_SINGLE_SIDE
+        val prevSorted = previousSets.sortedBy { it.setIndex }
+        val initialSets = if (prevSorted.isNotEmpty()) {
+            prevSorted.mapIndexed { idx, ps ->
+                val wLb = ps.weightKg?.takeIf { it > 0.0 }?.let { roundHalfLb(it * TrainingConfig.LB_PER_KG) }
+                ActiveSetItem(
+                    setType = ps.setType.lowercase(),
+                    previousLabel = formatPreviousSetLabel(wLb, ps.reps, ps.durationSeconds, ps.side),
+                    previousWeightLb = wLb,
+                    previousReps = ps.reps,
+                    weightLb = wLb,
+                    reps = ps.reps,
+                    durationSeconds = ps.durationSeconds,
+                    side = ps.side ?: if (isUni) (if (idx % 2 == 0) "L" else "R") else null
+                )
+            }
+        } else {
+            val defaultCount = if (isUni) 2 else 3
+            List(defaultCount) { idx ->
+                ActiveSetItem(
+                    setType = "normal",
+                    reps = 10,
+                    side = if (isUni) (if (idx % 2 == 0) "L" else "R") else null
+                )
+            }
+        }
+
+        return ActiveExerciseItem(
+            exerciseTemplateId = template.id,
+            title = template.title,
+            equipmentBadge = template.equipmentBadgeLabel(),
+            equipment = template.equipmentEnum(),
+            loadBasis = basis,
+            bodyweightFactor = template.bodyweightFactor,
+            restSeconds = template.defaultRestSeconds,
+            routineNotes = template.notes.orEmpty(),
+            previousSessionNote = previousNote?.takeIf { it.isNotBlank() },
+            sessionNote = "",
+            sets = initialSets
+        )
+    }
+
+    fun recomputeMetricsAndPrs(
+        state: ActiveWorkoutState,
+        prBaselineByTemplateId: Map<String, ExercisePrSummary>,
+        sortedBodyweights: List<BodyMeasurementEntity>
+    ): ActiveWorkoutState {
+        var totalVol = 0.0
+        var workingCompleted = 0
+        var allCompleted = 0
+        var totalPrs = 0
+
+        val updatedExercises = state.exercises.mapIndexed { exIdx, ex ->
+            val baseline = prBaselineByTemplateId[ex.exerciseTemplateId]
+            var exerciseSessionVol = 0.0
+            val updatedSets = ex.sets.mapIndexed { sIdx, s ->
+                if (!s.isCompleted) {
+                    s.copy(prsHit = emptySet())
+                } else {
+                    allCompleted++
+                    if (s.setType != "warmup") workingCompleted++
+                    val entity = toWorkoutSetEntity(state, exIdx, ex, sIdx, s)
+                    val setVol = TrainingAnalyticsEngine.computeSetVolumeLb(entity, sortedBodyweights)
+                    totalVol += setVol
+                    exerciseSessionVol += setVol
+                    val prs = TrainingAnalyticsEngine.detectNewPrsForSet(
+                        candidateSet = entity,
+                        previousPrs = baseline,
+                        currentSessionVolumeLb = exerciseSessionVol.roundToLong(),
+                        sortedBodyweights = sortedBodyweights,
+                        requirePriorBaseline = true
+                    )
+                    if (prs.isNotEmpty()) totalPrs += prs.size
+                    s.copy(prsHit = prs)
+                }
+            }
+            ex.copy(sets = updatedSets)
+        }
+
+        return state.copy(
+            exercises = updatedExercises,
+            totalVolumeLb = totalVol.roundToLong(),
+            completedWorkingSets = workingCompleted,
+            totalCompletedSets = allCompleted,
+            totalPrCount = totalPrs
+        )
+    }
+
+    fun toWorkoutSetEntity(
+        state: ActiveWorkoutState,
+        exIdx: Int,
+        ex: ActiveExerciseItem,
+        sIdx: Int,
+        s: ActiveSetItem,
+        endEpochMs: Long = System.currentTimeMillis()
+    ): WorkoutSetEntity {
+        val startIso = java.time.Instant.ofEpochMilli(state.startedAtMs).toString()
+        val endIso = java.time.Instant.ofEpochMilli(maxOf(endEpochMs, state.startedAtMs)).toString()
+        val weightKg = s.weightLb?.takeIf { it > 0.0 }?.let { lb ->
+            round(lb * TrainingConfig.KG_PER_LB * 10000.0) / 10000.0
+        }
+        return WorkoutSetEntity(
+            id = "${state.workoutId}_${exIdx}_${sIdx}",
+            workoutId = state.workoutId,
+            workoutTitle = state.title.trim().ifBlank { "Workout" },
+            startTimeIso = startIso,
+            endTimeIso = endIso,
+            startEpochMs = state.startedAtMs,
+            endEpochMs = maxOf(endEpochMs, state.startedAtMs),
+            exerciseIndex = exIdx,
+            exerciseTitle = ex.title,
+            exerciseTemplateId = ex.exerciseTemplateId.takeIf { it.isNotBlank() },
+            exerciseType = ex.loadBasis.toLegacyExerciseType(),
+            exerciseNotes = ex.sessionNote.trim().ifBlank { null },
+            setIndex = sIdx,
+            setType = s.setType.lowercase(),
+            weightKg = weightKg,
+            reps = s.reps,
+            rpe = s.rpe,
+            durationSeconds = s.durationSeconds,
+            distanceMeters = null,
+            loadBasis = ex.loadBasis.key,
+            bodyweightFactor = ex.bodyweightFactor,
+            side = s.side,
+            completedAtEpochMs = s.completedAtEpochMs,
+            isCompleted = s.isCompleted
+        )
+    }
+
+    fun formatPreviousSetLabel(
+        weightLb: Double?,
+        reps: Int?,
+        durationSeconds: Int? = null,
+        side: String? = null
+    ): String? {
+        val parts = buildString {
+            if (!side.isNullOrBlank()) append("$side ")
+            if (weightLb != null && weightLb > 0.0) {
+                val r = roundHalfLb(weightLb)
+                append(if (r % 1.0 == 0.0) r.toInt().toString() else "%.1f".format(r))
+            } else if (reps != null && reps > 0) {
+                append("BW")
+            }
+            if (reps != null && reps > 0) {
+                append("×$reps")
+            } else if (durationSeconds != null && durationSeconds > 0) {
+                if (isNotEmpty()) append(" ")
+                append("${durationSeconds}s")
+            }
+        }
+        return parts.takeIf { it.isNotBlank() }
+    }
+
+    fun roundHalfLb(lb: Double): Double = round(lb * 2.0) / 2.0
+
+    private fun replaceSet(
+        exercises: List<ActiveExerciseItem>,
+        exIdx: Int,
+        sIdx: Int,
+        updatedSet: ActiveSetItem
+    ): List<ActiveExerciseItem> {
+        val nextExercises = exercises.toMutableList()
+        val ex = nextExercises[exIdx]
+        val nextSets = ex.sets.toMutableList()
+        nextSets[sIdx] = updatedSet
+        nextExercises[exIdx] = ex.copy(sets = nextSets)
+        return nextExercises
+    }
+}
