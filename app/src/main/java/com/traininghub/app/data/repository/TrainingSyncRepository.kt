@@ -344,8 +344,13 @@ class TrainingSyncRepository(
                 }
                 fPage++
             }
+            val localFolderIds = dao.getAllRoutineFolders()
+                .filter { it.source == com.traininghub.app.domain.model.ExerciseSource.LOCAL }
+                .map { it.id }
+                .toSet()
+            val foldersToUpsert = folders.filterNot { it.id in localFolderIds }
             dao.clearHevyRoutineFolders()
-            if (folders.isNotEmpty()) dao.upsertRoutineFolders(folders)
+            if (foldersToUpsert.isNotEmpty()) dao.upsertRoutineFolders(foldersToUpsert)
 
             val routines = mutableListOf<RoutineEntity>()
             var rPage = 1
@@ -366,9 +371,14 @@ class TrainingSyncRepository(
                 }
                 rPage++
             }
+            val localRoutineIds = dao.getAllRoutines()
+                .filter { it.source == com.traininghub.app.domain.model.ExerciseSource.LOCAL }
+                .map { it.id }
+                .toSet()
+            val routinesToUpsert = routines.filterNot { it.id in localRoutineIds }
             dao.clearHevyRoutines()
-            if (routines.isNotEmpty()) dao.upsertRoutines(routines)
-            routines.size
+            if (routinesToUpsert.isNotEmpty()) dao.upsertRoutines(routinesToUpsert)
+            routinesToUpsert.size
         }
 
     suspend fun syncStrava(forceFull: Boolean = false): SyncResult = withContext(Dispatchers.IO) {

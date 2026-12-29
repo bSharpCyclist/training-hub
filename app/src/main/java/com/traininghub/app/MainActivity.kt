@@ -1,5 +1,8 @@
 package com.traininghub.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -40,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -91,6 +95,7 @@ class MainActivity : ComponentActivity() {
             syncRepo = app.syncRepository,
             coachRepo = app.coachRepository,
             exerciseLibraryRepo = app.exerciseLibraryRepository,
+            routineRepo = app.routineRepository,
             stravaAuth = app.stravaAuth,
             bleManager = app.bleConnectionManager,
             hrRecorder = app.hrRecordingController,
@@ -104,7 +109,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleOAuthIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             TrainingHubTheme {
@@ -131,6 +136,15 @@ class MainActivity : ComponentActivity() {
                     },
                     onShareBackupFile = { file ->
                         shareBackupArchive(file)
+                    },
+                    onSharePlainText = { subject, text ->
+                        sharePlainText(subject, text)
+                    },
+                    onCopyPlainText = { text ->
+                        copyPlainText(text)
+                    },
+                    onReadClipboardText = {
+                        readClipboardText()
                     }
                 )
             }
@@ -154,6 +168,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun sharePlainText(subject: String, text: String) {
+        runCatching {
+            // Also copy to clipboard so if a target app (e.g. Claude/ChatGPT) doesn't prefill long share text, user can paste right away
+            copyPlainText(text)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            startActivity(Intent.createChooser(sendIntent, "Share to AI Coach (also copied to clipboard)"))
+        }
+    }
+
+    private fun copyPlainText(text: String) {
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Training Hub AI Coach Prompt", text))
+        }
+    }
+
+    private fun readClipboardText(): String? {
+        return runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = clipboard?.primaryClip ?: return null
+            if (clip.itemCount <= 0) return null
+            clip.getItemAt(0).coerceToText(this)?.toString()
+        }.getOrNull()
+    }
+
     override fun onStart() {
         super.onStart()
         viewModel.onAppForegrounded()
@@ -167,11 +210,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleOAuthIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleOAuthIntent(intent: Intent?) {
-        val data: Uri = intent?.data ?: return
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (!sharedText.isNullOrBlank()) {
+                viewModel.onIncomingSharedText(sharedText)
+                // Clear extra so config changes don't re-trigger the same import
+                intent.removeExtra(Intent.EXTRA_TEXT)
+            }
+            return
+        }
+        val data: Uri = intent.data ?: return
         if (data.scheme == "traininghub" && data.host == TrainingConfig.STRAVA_CALLBACK_DOMAIN) {
             viewModel.handleStravaOAuthRedirect(data)
         }
@@ -183,7 +237,10 @@ private fun TrainingHubRoot(
     viewModel: MainViewModel,
     onLaunchStravaOAuth: (Uri) -> Unit,
     onOpenHealthConnectSettings: () -> Unit,
-    onShareBackupFile: (File) -> Unit
+    onShareBackupFile: (File) -> Unit,
+    onSharePlainText: (subject: String, text: String) -> Unit,
+    onCopyPlainText: (text: String) -> Unit,
+    onReadClipboardText: () -> String?
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -219,6 +276,10 @@ private fun TrainingHubRoot(
     val activeRoutineDraft by viewModel.activeRoutineDraft.collectAsState()
     val isSavingRoutine by viewModel.isSavingRoutine.collectAsState()
     val routineSaveStatus by viewModel.routineSaveStatus.collectAsState()
+    val routineBanner by viewModel.routineBanner.collectAsState()
+    val routineImportError by viewModel.routineImportError.collectAsState()
+    val pendingAutoOpenReview by viewModel.pendingAutoOpenReview.collectAsState()
+    val pendingImportDialogText by viewModel.pendingImportDialogText.collectAsState()
 
     val showBottomBar = currentRoute in MainTab.entries.map { it.route }
 
@@ -229,6 +290,20 @@ private fun TrainingHubRoot(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(pendingAutoOpenReview) {
+        if (pendingAutoOpenReview) {
+            viewModel.consumeAutoOpenReview()
+            navigateToTab(MainTab.Routines)
+            navController.navigate(ROUTE_ROUTINE_REVIEW)
+        }
+    }
+
+    LaunchedEffect(pendingImportDialogText) {
+        if (!pendingImportDialogText.isNullOrBlank()) {
+            navigateToTab(MainTab.Routines)
         }
     }
 
@@ -473,6 +548,13 @@ private fun TrainingHubRoot(
                         folders = folders,
                         routines = routines,
                         exerciseCount = templates.count { !it.isArchived },
+                        hasGeminiKey = settingsState.geminiApiKey.isNotBlank(),
+                        statusBanner = routineBanner,
+                        importError = routineImportError,
+                        pendingImportText = pendingImportDialogText,
+                        onPendingImportConsumed = { viewModel.consumePendingImportDialogText() },
+                        onDismissBanner = { viewModel.setRoutineBanner(null) },
+                        onClearImportError = { viewModel.clearRoutineImportError() },
                         onOpenExerciseLibrary = { navController.navigate(ROUTE_EXERCISE_LIBRARY) },
                         onEditRoutine = { draft ->
                             viewModel.setRoutineDraftForReview(draft)
@@ -482,7 +564,30 @@ private fun TrainingHubRoot(
                             viewModel.setRoutineDraftForReview(RoutineDraft(title = "New Routine"))
                             navController.navigate(ROUTE_ROUTINE_REVIEW)
                         },
-                        onAskCoachToAdjust = { routine, folderName ->
+                        onDuplicateRoutine = { id -> viewModel.duplicateRoutine(id) },
+                        onDeleteRoutine = { id -> viewModel.deleteRoutine(id) },
+                        onCreateFolder = { title -> viewModel.createLocalFolder(title) },
+                        onRenameFolder = { id, newTitle -> viewModel.renameRoutineFolder(id, newTitle) },
+                        onDeleteFolder = { id -> viewModel.deleteRoutineFolder(id) },
+                        onBuildAiCoachPrompt = { mode, target, customAsk ->
+                            viewModel.buildAiCoachExportPrompt(mode, target, customAsk)
+                        },
+                        onSharePromptText = { subject, text ->
+                            onSharePlainText(subject, text)
+                            viewModel.setRoutineBanner("Shared AI Coach context (also copied to clipboard)")
+                        },
+                        onCopyPromptText = { text ->
+                            onCopyPlainText(text)
+                            viewModel.setRoutineBanner("Copied AI Coach prompt to clipboard — paste into Claude, Gemini, or ChatGPT")
+                        },
+                        onImportAiRoutineText = { rawText, onSuccess ->
+                            viewModel.importRoutineFromAiText(rawText) {
+                                onSuccess()
+                                navController.navigate(ROUTE_ROUTINE_REVIEW)
+                            }
+                        },
+                        onReadClipboardText = onReadClipboardText,
+                        onAskGeminiToAdjust = { routine, folderName ->
                             viewModel.prepareAdjustRoutineCoachPrompt(routine, folderName)
                             navigateToTab(MainTab.Coach)
                         }
@@ -565,17 +670,34 @@ private fun TrainingHubRoot(
                         initialDraft = draft,
                         folders = folders,
                         templates = templates,
+                        prSummaries = exercisePrSummaries,
+                        hasHevyKey = settingsState.hevyApiKey.isNotBlank(),
                         isSaving = isSavingRoutine,
                         statusMessage = routineSaveStatus,
                         onBack = { navController.popBackStack() },
                         onCreateFolder = { title, onCreated ->
-                            viewModel.createHevyFolder(title, onCreated)
+                            viewModel.createLocalFolder(title, onCreated)
                         },
-                        onCreateCustomExercise = { title, type, equip, muscle, onCreated ->
-                            viewModel.createHevyCustomExercise(title, type, equip, muscle, onCreated)
+                        onCreateLocalExercise = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, onCreated ->
+                            viewModel.createLocalExerciseForRoutine(
+                                title = title,
+                                equipment = eq,
+                                tonalAttachment = att,
+                                variantTag = variant,
+                                primaryMuscle = muscle,
+                                loadBasis = basis,
+                                bodyweightFactor = bwFactor,
+                                implementWeightLb = barLb,
+                                defaultRestSeconds = restSec,
+                                notes = notes,
+                                onCreated = onCreated
+                            )
                         },
-                        onSaveToHevy = { approved ->
-                            viewModel.saveRoutineDraftToHevy(approved) {
+                        onSaveRoutine = { approved, alsoPushToHevy ->
+                            viewModel.saveRoutineDraftLocally(
+                                draft = approved,
+                                alsoPushToHevy = alsoPushToHevy
+                            ) {
                                 navController.popBackStack()
                             }
                         }

@@ -466,6 +466,7 @@ fun equipmentBadgeColor(eq: ExerciseEquipment): Color = when (eq) {
 @Composable
 fun ExerciseEditorDialog(
     initial: ExerciseTemplateEntity?,
+    prefillTitle: String? = null,
     onDismiss: () -> Unit,
     onSave: (
         title: String,
@@ -481,7 +482,7 @@ fun ExerciseEditorDialog(
         applyToPastSets: Boolean
     ) -> Unit
 ) {
-    var title by remember { mutableStateOf(initial?.title.orEmpty()) }
+    var title by remember { mutableStateOf(initial?.title ?: prefillTitle.orEmpty()) }
     var equipment by remember { mutableStateOf(initial?.equipmentEnum() ?: ExerciseEquipment.TONAL) }
     var tonalAttachment by remember {
         mutableStateOf(initial?.tonalAttachmentEnum() ?: TonalAttachment.HANDLES)

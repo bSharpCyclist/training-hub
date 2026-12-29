@@ -135,8 +135,29 @@ interface TrainingDao {
     @Query("SELECT * FROM routine_folders ORDER BY indexOrder ASC, title ASC")
     suspend fun getAllRoutineFolders(): List<RoutineFolderEntity>
 
+    @Query("SELECT MIN(id) FROM routine_folders")
+    suspend fun getMinRoutineFolderId(): Int?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoutineFolder(folder: RoutineFolderEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRoutineFolders(folders: List<RoutineFolderEntity>)
+
+    @Query("UPDATE routine_folders SET title = :title, source = 'LOCAL' WHERE id = :id")
+    suspend fun renameRoutineFolder(id: Int, title: String)
+
+    @Query("UPDATE routines SET folderId = NULL WHERE folderId = :folderId")
+    suspend fun unassignRoutinesInFolder(folderId: Int)
+
+    @Query("DELETE FROM routine_folders WHERE id = :id")
+    suspend fun deleteRoutineFolder(id: Int)
+
+    @Transaction
+    suspend fun deleteRoutineFolderSafely(id: Int) {
+        unassignRoutinesInFolder(id)
+        deleteRoutineFolder(id)
+    }
 
     @Query("DELETE FROM routine_folders WHERE source = 'HEVY'")
     suspend fun clearHevyRoutineFolders()
@@ -154,7 +175,13 @@ interface TrainingDao {
     suspend fun getRoutineById(id: String): RoutineEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoutine(routine: RoutineEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRoutines(routines: List<RoutineEntity>)
+
+    @Query("DELETE FROM routines WHERE id = :id")
+    suspend fun deleteRoutine(id: String)
 
     @Query("DELETE FROM routines WHERE source = 'HEVY'")
     suspend fun clearHevyRoutines()
