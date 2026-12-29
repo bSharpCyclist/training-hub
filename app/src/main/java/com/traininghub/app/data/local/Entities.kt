@@ -1,5 +1,6 @@
 package com.traininghub.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -13,7 +14,10 @@ data class WorkoutEntity(
     val endTimeIso: String,
     val startEpochMs: Long,
     val endEpochMs: Long,
-    val updatedAtIso: String?
+    val updatedAtIso: String?,
+    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY", // "HEVY" or "LOCAL"
+    val routineId: String? = null,
+    @ColumnInfo(defaultValue = "0") val isInProgress: Boolean = false
 )
 
 @Entity(
@@ -39,7 +43,12 @@ data class WorkoutSetEntity(
     val reps: Int?,
     val rpe: Double?,
     val durationSeconds: Int?,
-    val distanceMeters: Double?
+    val distanceMeters: Double?,
+    @ColumnInfo(defaultValue = "'LEGACY_HEVY'") val loadBasis: String = "LEGACY_HEVY",
+    @ColumnInfo(defaultValue = "1.0") val bodyweightFactor: Double = 1.0,
+    val side: String? = null, // "L", "R", or null
+    val completedAtEpochMs: Long? = null,
+    @ColumnInfo(defaultValue = "1") val isCompleted: Boolean = true
 )
 
 @Entity(tableName = "exercise_templates")
@@ -49,21 +58,33 @@ data class ExerciseTemplateEntity(
     val type: String,
     val primaryMuscleGroup: String?,
     val equipment: String?,
-    val isCustom: Boolean
+    val isCustom: Boolean,
+    @ColumnInfo(defaultValue = "'TOTAL_LOAD'") val loadBasis: String = "TOTAL_LOAD",
+    @ColumnInfo(defaultValue = "1.0") val bodyweightFactor: Double = 1.0,
+    val implementWeightLb: Double? = null,
+    val tonalAttachment: String? = null, // HANDLES, SMART_BAR, ROPE, ANKLE_STRAP, NONE
+    val variantTag: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val secondaryMusclesJson: String = "[]",
+    @ColumnInfo(defaultValue = "90") val defaultRestSeconds: Int = 90,
+    val notes: String? = null,
+    @ColumnInfo(defaultValue = "0") val isArchived: Boolean = false,
+    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY" // HEVY, SEED, LOCAL
 )
 
 @Entity(tableName = "body_measurements")
 data class BodyMeasurementEntity(
     @PrimaryKey val date: String, // YYYY-MM-DD
     val weightKg: Double,
-    val weightLb: Double
+    val weightLb: Double,
+    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY" // HEVY, LOCAL, HEALTH_CONNECT
 )
 
 @Entity(tableName = "routine_folders")
 data class RoutineFolderEntity(
     @PrimaryKey val id: Int,
     val indexOrder: Int,
-    val title: String
+    val title: String,
+    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY"
 )
 
 @Entity(tableName = "routines")
@@ -73,7 +94,8 @@ data class RoutineEntity(
     val folderId: Int?,
     val notes: String?,
     val updatedAtIso: String?,
-    val exercisesJson: String // JSON array of cached HevyRoutineExerciseDto
+    val exercisesJson: String, // JSON array of cached HevyRoutineExerciseDto
+    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY"
 )
 
 @Entity(tableName = "strava_rides")

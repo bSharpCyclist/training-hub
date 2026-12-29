@@ -142,11 +142,13 @@ class TrainingSyncRepository(
 
         // 1. Exercise templates (needed for exact Hevy exercise types like bodyweight_weighted)
         val existingTemplates = dao.getAllExerciseTemplates()
+        val existingById = existingTemplates.associateBy { it.id }
         val templateTypeById = existingTemplates.associate { it.id to it.type }.toMutableMap()
         val templateTypeByTitle = existingTemplates.associate { it.title to it.type }.toMutableMap()
         var syncedTemplatesCount = 0
 
-        if (forceFull || existingTemplates.isEmpty()) {
+        val hasHevyTemplates = existingTemplates.any { it.source == com.traininghub.app.domain.model.ExerciseSource.HEVY }
+        if (forceFull || !hasHevyTemplates) {
             try {
                 val fetchedTemplates = mutableListOf<ExerciseTemplateEntity>()
                 var page = 1
@@ -155,14 +157,28 @@ class TrainingSyncRepository(
                     val resp = hevyApi.getExerciseTemplates(apiKey, page = page, pageSize = 100)
                     pageCount = resp.pageCount.coerceAtLeast(1)
                     resp.exerciseTemplates.forEach { t ->
-                        fetchedTemplates += ExerciseTemplateEntity(
-                            id = t.id,
-                            title = t.title,
-                            type = t.type,
-                            primaryMuscleGroup = t.primaryMuscleGroup,
-                            equipment = t.equipment,
-                            isCustom = t.isCustom
-                        )
+                        val prev = existingById[t.id]
+                        val entity = if (prev != null) {
+                            // Preserve user's v6 metadata (loadBasis, Tonal attachment, rest timer, notes, archived)
+                            prev.copy(
+                                title = t.title,
+                                type = t.type,
+                                isCustom = t.isCustom
+                            )
+                        } else {
+                            ExerciseCatalogClassifier.classifyLegacyTemplate(
+                                ExerciseTemplateEntity(
+                                    id = t.id,
+                                    title = t.title,
+                                    type = t.type,
+                                    primaryMuscleGroup = t.primaryMuscleGroup,
+                                    equipment = t.equipment,
+                                    isCustom = t.isCustom,
+                                    source = com.traininghub.app.domain.model.ExerciseSource.HEVY
+                                )
+                            )
+                        }
+                        fetchedTemplates += entity
                         templateTypeById[t.id] = t.type
                         templateTypeByTitle[t.title] = t.type
                     }
@@ -177,9 +193,13 @@ class TrainingSyncRepository(
             }
         }
 
-        // 2. Body measurements (dated weigh-ins for Hevy-accurate volume)
+        // 2. Body measurements (dated weigh-ins for Hevy-accurate volume; never overwrite local entries)
         var measurementsCount = 0
         try {
+            val localBwDates = dao.getAllBodyMeasurements()
+                .filter { it.source == com.traininghub.app.domain.model.ExerciseSource.LOCAL }
+                .map { it.date }
+                .toSet()
             val fetchedBw = mutableListOf<BodyMeasurementEntity>()
             var page = 1
             var pageCount = 1
@@ -190,11 +210,14 @@ class TrainingSyncRepository(
                     val kg = m.weightKg
                     if (m.date.length >= 10 && kg != null && kg > 0.0) {
                         val day = m.date.take(10)
-                        fetchedBw += BodyMeasurementEntity(
-                            date = day,
-                            weightKg = kg,
-                            weightLb = kg * TrainingConfig.LB_PER_KG
-                        )
+                        if (day !in localBwDates) {
+                            fetchedBw += BodyMeasurementEntity(
+                                date = day,
+                                weightKg = kg,
+                                weightLb = kg * TrainingConfig.LB_PER_KG,
+                                source = com.traininghub.app.domain.model.ExerciseSource.HEVY
+                            )
+                        }
                     }
                 }
                 page++
@@ -232,7 +255,8 @@ class TrainingSyncRepository(
                     endTimeIso = w.endTime,
                     startEpochMs = startMs,
                     endEpochMs = endMs,
-                    updatedAtIso = w.updatedAt
+                    updatedAtIso = w.updatedAt,
+                    source = com.traininghub.app.domain.model.ExerciseSource.HEVY
                 )
                 for (ex in w.exercises) {
                     val exType = ex.exerciseTemplateId?.let { templateTypeById[it] }
@@ -257,7 +281,8 @@ class TrainingSyncRepository(
                             reps = s.reps,
                             rpe = s.rpe,
                             durationSeconds = s.durationSeconds,
-                            distanceMeters = s.distanceMeters
+                            distanceMeters = s.distanceMeters,
+                            loadBasis = com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key
                         )
                     }
                 }
@@ -267,7 +292,21 @@ class TrainingSyncRepository(
             page++
         }
         if (workoutsToSave.isNotEmpty()) {
-            dao.replaceWorkoutsAndSets(workoutsToSave, setsToSave)
+            // Preserve any custom per-exercise volume rules the user explicitly applied to past sets
+            val existingSetsById = dao.getSetsForWorkouts(workoutsToSave.map { it.id })
+                .associateBy { it.id }
+            val mergedSets = setsToSave.map { incoming ->
+                val prev = existingSetsById[incoming.id]
+                if (prev != null && prev.loadBasis != com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key) {
+                    incoming.copy(
+                        loadBasis = prev.loadBasis,
+                        bodyweightFactor = prev.bodyweightFactor
+                    )
+                } else {
+                    incoming
+                }
+            }
+            dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
         }
 
         // 4. Routine Folders & Routines
@@ -296,11 +335,16 @@ class TrainingSyncRepository(
                 val resp = hevyApi.getRoutineFolders(apiKey, page = fPage, pageSize = 10)
                 fPages = resp.pageCount.coerceAtLeast(1)
                 resp.routineFolders.forEach { f ->
-                    folders += RoutineFolderEntity(id = f.id, indexOrder = f.index, title = f.title)
+                    folders += RoutineFolderEntity(
+                        id = f.id,
+                        indexOrder = f.index,
+                        title = f.title,
+                        source = com.traininghub.app.domain.model.ExerciseSource.HEVY
+                    )
                 }
                 fPage++
             }
-            dao.clearRoutineFolders()
+            dao.clearHevyRoutineFolders()
             if (folders.isNotEmpty()) dao.upsertRoutineFolders(folders)
 
             val routines = mutableListOf<RoutineEntity>()
@@ -316,12 +360,13 @@ class TrainingSyncRepository(
                         folderId = r.folderId,
                         notes = r.notes,
                         updatedAtIso = r.updatedAt,
-                        exercisesJson = json.encodeToString<List<HevyRoutineExerciseDto>>(r.exercises)
+                        exercisesJson = json.encodeToString<List<HevyRoutineExerciseDto>>(r.exercises),
+                        source = com.traininghub.app.domain.model.ExerciseSource.HEVY
                     )
                 }
                 rPage++
             }
-            dao.clearRoutines()
+            dao.clearHevyRoutines()
             if (routines.isNotEmpty()) dao.upsertRoutines(routines)
             routines.size
         }

@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HealthConnectExportEntity::class,
         LocalRideEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class TrainingHubDatabase : RoomDatabase() {
@@ -208,13 +208,57 @@ abstract class TrainingHubDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless migration from v5 to v6 adding standalone exercise metadata (Tonal, dumbbells,
+         * unilateral, bodyweight factors), smart volume fields, set completion timestamps, and
+         * local-first source ownership flags while preserving all historical Hevy data untouched.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // workouts
+                db.execSQL("ALTER TABLE `workouts` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'")
+                db.execSQL("ALTER TABLE `workouts` ADD COLUMN `routineId` TEXT")
+                db.execSQL("ALTER TABLE `workouts` ADD COLUMN `isInProgress` INTEGER NOT NULL DEFAULT 0")
+
+                // workout_sets (preserve historical Hevy volume via LEGACY_HEVY)
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `loadBasis` TEXT NOT NULL DEFAULT 'LEGACY_HEVY'")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `bodyweightFactor` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `side` TEXT")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `completedAtEpochMs` INTEGER")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `isCompleted` INTEGER NOT NULL DEFAULT 1")
+
+                // exercise_templates
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `loadBasis` TEXT NOT NULL DEFAULT 'TOTAL_LOAD'")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `bodyweightFactor` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `implementWeightLb` REAL")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `tonalAttachment` TEXT")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `variantTag` TEXT")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `secondaryMusclesJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `defaultRestSeconds` INTEGER NOT NULL DEFAULT 90")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `notes` TEXT")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `isArchived` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `exercise_templates` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'")
+
+                // body_measurements, routine_folders, routines
+                db.execSQL("ALTER TABLE `body_measurements` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'")
+                db.execSQL("ALTER TABLE `routine_folders` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'")
+                db.execSQL("ALTER TABLE `routines` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'")
+            }
+        }
+
         fun build(context: Context): TrainingHubDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 TrainingHubDatabase::class.java,
                 "training_hub.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6
+                )
                 .fallbackToDestructiveMigration()
                 .build()
     }

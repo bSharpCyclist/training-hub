@@ -28,6 +28,24 @@ interface TrainingDao {
     @Query("SELECT * FROM workout_sets WHERE workoutId = :workoutId ORDER BY exerciseIndex ASC, setIndex ASC")
     suspend fun getSetsForWorkout(workoutId: String): List<WorkoutSetEntity>
 
+    @Query("SELECT * FROM workout_sets WHERE workoutId IN (:workoutIds)")
+    suspend fun getSetsForWorkouts(workoutIds: List<String>): List<WorkoutSetEntity>
+
+    @Query(
+        """
+        UPDATE workout_sets
+        SET loadBasis = :loadBasis, bodyweightFactor = :bodyweightFactor
+        WHERE exerciseTemplateId = :templateId
+           OR (exerciseTemplateId IS NULL AND LOWER(exerciseTitle) = LOWER(:exerciseTitle))
+        """
+    )
+    suspend fun updateSetVolumeRuleForExercise(
+        templateId: String,
+        exerciseTitle: String,
+        loadBasis: String,
+        bodyweightFactor: Double
+    ): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWorkouts(workouts: List<WorkoutEntity>)
 
@@ -54,6 +72,12 @@ interface TrainingDao {
     @Query("DELETE FROM workout_sets")
     suspend fun clearWorkoutSets()
 
+    @Query("DELETE FROM workout_sets WHERE workoutId IN (SELECT id FROM workouts WHERE source = 'HEVY')")
+    suspend fun clearHevyWorkoutSets()
+
+    @Query("DELETE FROM workouts WHERE source = 'HEVY'")
+    suspend fun clearHevyWorkouts()
+
     // --- Exercise Templates ---
     @Query("SELECT * FROM exercise_templates ORDER BY title ASC")
     fun observeExerciseTemplates(): Flow<List<ExerciseTemplateEntity>>
@@ -61,8 +85,23 @@ interface TrainingDao {
     @Query("SELECT * FROM exercise_templates ORDER BY title ASC")
     suspend fun getAllExerciseTemplates(): List<ExerciseTemplateEntity>
 
+    @Query("SELECT * FROM exercise_templates WHERE id = :id")
+    suspend fun getExerciseTemplateById(id: String): ExerciseTemplateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExerciseTemplate(template: ExerciseTemplateEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertExerciseTemplates(templates: List<ExerciseTemplateEntity>)
+
+    @Query("UPDATE exercise_templates SET isArchived = :archived WHERE id = :id")
+    suspend fun setExerciseTemplateArchived(id: String, archived: Boolean)
+
+    @Query("DELETE FROM exercise_templates WHERE id = :id")
+    suspend fun deleteExerciseTemplate(id: String)
+
+    @Query("DELETE FROM exercise_templates WHERE source = 'HEVY'")
+    suspend fun clearHevyExerciseTemplates()
 
     @Query("DELETE FROM exercise_templates")
     suspend fun clearExerciseTemplates()
@@ -75,7 +114,16 @@ interface TrainingDao {
     suspend fun getAllBodyMeasurements(): List<BodyMeasurementEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBodyMeasurement(item: BodyMeasurementEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBodyMeasurements(items: List<BodyMeasurementEntity>)
+
+    @Query("DELETE FROM body_measurements WHERE date = :date")
+    suspend fun deleteBodyMeasurement(date: String)
+
+    @Query("DELETE FROM body_measurements WHERE source = 'HEVY'")
+    suspend fun clearHevyBodyMeasurements()
 
     @Query("DELETE FROM body_measurements")
     suspend fun clearBodyMeasurements()
@@ -89,6 +137,9 @@ interface TrainingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRoutineFolders(folders: List<RoutineFolderEntity>)
+
+    @Query("DELETE FROM routine_folders WHERE source = 'HEVY'")
+    suspend fun clearHevyRoutineFolders()
 
     @Query("DELETE FROM routine_folders")
     suspend fun clearRoutineFolders()
@@ -104,6 +155,9 @@ interface TrainingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRoutines(routines: List<RoutineEntity>)
+
+    @Query("DELETE FROM routines WHERE source = 'HEVY'")
+    suspend fun clearHevyRoutines()
 
     @Query("DELETE FROM routines")
     suspend fun clearRoutines()
@@ -316,6 +370,27 @@ interface TrainingDao {
 
     @Transaction
     suspend fun clearAllTrainingCache() {
+        clearHevyWorkoutSets()
+        clearHevyWorkouts()
+        clearHevyExerciseTemplates()
+        clearHevyBodyMeasurements()
+        clearHevyRoutines()
+        clearHevyRoutineFolders()
+        clearStravaRideStreams()
+        clearStravaRides()
+        clearStravaLiftHr()
+        clearStravaBikes()
+        clearHealthConnectDaily()
+        clearHealthConnectExercises()
+        // Note: LOCAL/SEED user data (local workouts, local/seed exercises, local bodyweights,
+        // local routines, hr_sessions, local_rides, and hc_exports) is intentionally preserved.
+    }
+
+    /**
+     * Used exclusively by user-confirmed Replace-All backup restore inside a transaction.
+     */
+    @Transaction
+    suspend fun clearAllTablesForRestore() {
         clearWorkoutSets()
         clearWorkouts()
         clearExerciseTemplates()
@@ -328,15 +403,6 @@ interface TrainingDao {
         clearStravaBikes()
         clearHealthConnectDaily()
         clearHealthConnectExercises()
-        // Note: hr_sessions, local_rides, and hc_exports are local-only user data and are intentionally preserved.
-    }
-
-    /**
-     * Used exclusively by user-confirmed Replace-All backup restore inside a transaction.
-     */
-    @Transaction
-    suspend fun clearAllTablesForRestore() {
-        clearAllTrainingCache()
         clearAllCoachMessages()
         clearAllCoachThreads()
         clearAllHrSessions()

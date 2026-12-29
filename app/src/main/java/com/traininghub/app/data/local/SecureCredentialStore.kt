@@ -268,6 +268,11 @@ class SecureCredentialStore(context: Context) {
         get() = prefs.getString(KEY_LAST_BACKUP_SUMMARY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_BACKUP_SUMMARY, value).apply()
 
+    // --- Local Exercise Catalog Metadata ---
+    var exerciseCatalogSeedVersion: Int
+        get() = prefs.getInt(KEY_EXERCISE_CATALOG_SEED_VERSION, 0)
+        set(value) = prefs.edit().putInt(KEY_EXERCISE_CATALOG_SEED_VERSION, value).apply()
+
     fun exportPreferencesSnapshot(): com.traininghub.app.data.backup.BackupPreferencesSnapshot =
         com.traininghub.app.data.backup.BackupPreferencesSnapshot(
             stravaAthleteName = stravaAthleteName,
@@ -428,5 +433,6 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
         private const val KEY_LAST_BACKUP_MS = "last_backup_ms"
         private const val KEY_LAST_BACKUP_SUMMARY = "last_backup_summary"
+        private const val KEY_EXERCISE_CATALOG_SEED_VERSION = "exercise_catalog_seed_version"
     }
 }

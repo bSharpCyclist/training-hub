@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Edit
@@ -49,6 +51,8 @@ import com.traininghub.app.ui.components.TrainingHubTopBar
 fun RoutinesScreen(
     folders: List<RoutineFolderEntity>,
     routines: List<RoutineEntity>,
+    exerciseCount: Int = 0,
+    onOpenExerciseLibrary: () -> Unit = {},
     onEditRoutine: (RoutineDraft) -> Unit,
     onCreateBlankRoutine: () -> Unit,
     onAskCoachToAdjust: (RoutineEntity, String) -> Unit
@@ -66,8 +70,16 @@ fun RoutinesScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TrainingHubTopBar(
-                title = "Hevy Routines",
-                subtitle = "${routines.size} routines · tap to edit or ask Gemini to adjust"
+                title = "Routines & Library",
+                subtitle = "${routines.size} routines · $exerciseCount exercises",
+                actions = {
+                    IconButton(onClick = onOpenExerciseLibrary) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.LibraryBooks,
+                            contentDescription = "Exercise Library"
+                        )
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -83,6 +95,48 @@ fun RoutinesScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item(key = "exercise_library_entry") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenExerciseLibrary)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.LibraryBooks,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Exercise Library",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "$exerciseCount exercises · Free Weights, Bodyweight & Tonal · PRs & volume rules",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
             if (routines.isEmpty()) {
                 item {
                     Card(
@@ -91,7 +145,7 @@ fun RoutinesScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
-                            Text("No Hevy routines synced yet", style = MaterialTheme.typography.titleSmall)
+                            Text("No routines yet", style = MaterialTheme.typography.titleSmall)
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Sync Hevy on the Dashboard, ask Gemini Coach to build a routine, or tap + to create one manually.",

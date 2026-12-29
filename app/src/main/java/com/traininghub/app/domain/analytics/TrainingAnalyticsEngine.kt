@@ -3,6 +3,7 @@ package com.traininghub.app.domain.analytics
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.ble.FtmsIndoorBikeParser
 import com.traininghub.app.data.local.BodyMeasurementEntity
+import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.HealthConnectDailyEntity
 import com.traininghub.app.data.local.HealthConnectExerciseEntity
 import com.traininghub.app.data.local.HealthConnectExportEntity
@@ -15,14 +16,21 @@ import com.traininghub.app.data.local.WorkoutSetEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.DashboardKpis
+import com.traininghub.app.domain.model.ExerciseDetailData
+import com.traininghub.app.domain.model.ExerciseE1rmPoint
+import com.traininghub.app.domain.model.ExerciseHistorySession
+import com.traininghub.app.domain.model.ExerciseHistorySetItem
+import com.traininghub.app.domain.model.ExercisePrSummary
 import com.traininghub.app.domain.model.HealthConnectDayRow
 import com.traininghub.app.domain.model.HealthConnectExerciseRow
 import com.traininghub.app.domain.model.HealthConnectRecoverySummary
 import com.traininghub.app.domain.model.HrDataSource
 import com.traininghub.app.domain.model.HrStreamPoint
 import com.traininghub.app.domain.model.HrZoneBreakdown
+import com.traininghub.app.domain.model.LoadBasis
 import com.traininghub.app.domain.model.MainLiftPoint
 import com.traininghub.app.domain.model.MainLiftSummary
+import com.traininghub.app.domain.model.PrCategory
 import com.traininghub.app.domain.model.RideDetailData
 import com.traininghub.app.domain.model.RideIntervalSummary
 import com.traininghub.app.domain.model.RideStreamPoint
@@ -69,8 +77,9 @@ object TrainingAnalyticsEngine {
         nowEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DashboardData {
-        val sortedBw = bodyweights.filter { it.weightLb > 0.0 }.sortedBy { it.date }
-        val liftPoints = computeMainLifts(sets)
+        val completedSets = sets.filter { it.isCompleted }
+        val sortedBw = mergeBodyweights(bodyweights, hcDaily)
+        val liftPoints = computeMainLifts(completedSets)
         val liftSummaries = computeMainLiftSummaries(liftPoints)
 
         // Merge completed direct BLE air-bike rides with Strava rides (prefer local BLE if within ±5 min)
@@ -110,7 +119,7 @@ object TrainingAnalyticsEngine {
                 )
             }
 
-        val weekly = computeWeeklyStats(sets, combinedRides, sortedBw, nowEpochMs, zoneId)
+        val weekly = computeWeeklyStats(completedSets, combinedRides, sortedBw, nowEpochMs, zoneId)
         val rideMap = combinedRides.associateBy { it.rideId }
         val rideIntervals = combinedStreams.mapNotNull { st ->
             val r = rideMap[st.rideId]
@@ -129,9 +138,9 @@ object TrainingAnalyticsEngine {
         }.sortedByDescending { it.startLocalIso }
 
         val rideRows = buildRideTable(combinedRides, rideIntervals, localRideMap)
-        val kpis = computeKpis(sets, combinedRides, rideIntervals, nowEpochMs)
+        val kpis = computeKpis(completedSets, combinedRides, rideIntervals, nowEpochMs)
         val allWorkouts = computeWorkoutLog(
-            sets = sets,
+            sets = completedSets,
             sortedBodyweights = sortedBw,
             liftHr = liftHr,
             zoneId = zoneId,
@@ -174,12 +183,45 @@ object TrainingAnalyticsEngine {
     }
 
     /**
+     * Merges dated bodyweights from local/Hevy `body_measurements` and Health Connect daily metrics.
+     * Local manual weigh-ins take priority over Health Connect on the same date.
+     */
+    fun mergeBodyweights(
+        bodyweights: List<BodyMeasurementEntity>,
+        hcDaily: List<HealthConnectDailyEntity> = emptyList()
+    ): List<BodyMeasurementEntity> {
+        val byDate = sortedMapOf<String, BodyMeasurementEntity>()
+        hcDaily.forEach { d ->
+            val lb = d.weightLb?.takeIf { it > 0.0 }
+                ?: d.weightKg?.takeIf { it > 0.0 }?.let { it * TrainingConfig.LB_PER_KG }
+            if (lb != null) {
+                byDate[d.date] = BodyMeasurementEntity(
+                    date = d.date,
+                    weightKg = d.weightKg ?: (lb * TrainingConfig.KG_PER_LB),
+                    weightLb = lb,
+                    source = "HEALTH_CONNECT"
+                )
+            }
+        }
+        bodyweights
+            .filter { it.weightLb > 0.0 }
+            .forEach { bw ->
+                val existing = byDate[bw.date]
+                if (existing == null || bw.source == "LOCAL" || existing.source == "HEALTH_CONNECT") {
+                    byDate[bw.date] = bw
+                }
+            }
+        return byDate.values.toList()
+    }
+
+    /**
      * Epley e1RM = weight * (1 + reps / 30), with singles counted at actual weight.
      * Excludes warm-ups and sets over 10 reps. Tracks barbell main lifts from TrainingConfig.
      */
     fun computeMainLifts(sets: List<WorkoutSetEntity>): List<MainLiftPoint> {
         val bestBySessionLift = linkedMapOf<String, Pair<Double, MainLiftPoint>>()
         for (s in sets) {
+            if (!s.isCompleted) continue
             val liftLabel = TrainingConfig.MAIN_LIFTS[s.exerciseTitle] ?: continue
             if (s.setType.equals("warmup", ignoreCase = true)) continue
             val kg = s.weightKg ?: continue
@@ -227,7 +269,7 @@ object TrainingAnalyticsEngine {
     }
 
     /**
-     * Looks up the latest Hevy bodyweight entry dated on or before the workout date
+     * Looks up the latest bodyweight entry dated on or before the workout date
      * (falling back to the earliest weigh-in if the workout predates all entries).
      */
     fun bodyweightOn(
@@ -244,37 +286,76 @@ object TrainingAnalyticsEngine {
     }
 
     /**
-     * Exact Hevy volume calculation:
-     * - Includes warm-ups and working sets.
-     * - `bodyweight_weighted`: (bodyweightLb + addedWeightLb) * reps
-     * - `bodyweight_assisted`: max(0, bodyweightLb - assistWeightLb) * reps
-     * - Plain `reps_only` bodyweight sets: 0 volume (weightKg is null/0).
+     * Smart volume calculation:
+     * - Historical Hevy sets (`LEGACY_HEVY`) preserve the exact original Hevy formula untouched.
+     * - `TOTAL_LOAD`: weight × reps (barbell, trap bar, EZ-bar, Tonal Smart Bar/Rope, cables).
+     * - `PER_HAND_BILATERAL`: (weight × 2) × reps (bilateral dumbbells, Tonal dual handles).
+     * - `UNILATERAL_SINGLE_SIDE`: weight × reps (each L/R side logged as its own set).
+     * - `BODYWEIGHT_ONLY`: (BW × bodyweightFactor) × reps (e.g. bodyweight pull-ups = 1.0, push-ups = 0.65).
+     * - `BODYWEIGHT_WEIGHTED`: (BW × bodyweightFactor + addedWeight) × reps.
+     * - `BODYWEIGHT_ASSISTED`: max(0, BW × bodyweightFactor - assistWeight) × reps.
+     * - `DURATION_ONLY` / `WEIGHT_DURATION`: 0 lb (tracked by time).
      */
     fun computeSetVolumeLb(
         set: WorkoutSetEntity,
         sortedBodyweights: List<BodyMeasurementEntity>,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): Double {
+        if (!set.isCompleted) return 0.0
         val reps = set.reps ?: return 0.0
         if (reps <= 0) return 0.0
         val weightLb = (set.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
-        val type = set.exerciseType?.lowercase()
-        return when (type) {
-            "bodyweight_weighted", "bodyweight_reps" -> {
-                // Note: Hevy's public API uses 'bodyweight_weighted' for weighted dips/pull-ups;
-                // plain bodyweight_reps without added weight has 0 volume unless Hevy classifies it weighted.
-                if (type == "bodyweight_weighted") {
-                    val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
-                    (bw + weightLb) * reps
-                } else {
-                    if (weightLb > 0.0) weightLb * reps else 0.0
+        val basis = LoadBasis.fromRaw(set.loadBasis)
+
+        return when (basis) {
+            LoadBasis.LEGACY_HEVY -> {
+                val type = set.exerciseType?.lowercase()
+                when (type) {
+                    "bodyweight_weighted", "bodyweight_reps" -> {
+                        if (type == "bodyweight_weighted") {
+                            // Hevy's API marks exercises like Hanging Leg Raise / Hanging Oblique Raise as
+                            // bodyweight_weighted (to allow optional ankle/DB weight), but Hevy itself does NOT
+                            // add full athlete bodyweight to core/raise exercises—only to suspension moves like dips/pull-ups.
+                            val bwFactor = com.traininghub.app.data.repository.ExerciseCatalogClassifier
+                                .inferBodyweightFactor(set.exerciseTitle.lowercase())
+                            if (bwFactor > 0.0) {
+                                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                                (bw + weightLb) * reps
+                            } else {
+                                if (weightLb > 0.0) weightLb * reps else 0.0
+                            }
+                        } else {
+                            if (weightLb > 0.0) weightLb * reps else 0.0
+                        }
+                    }
+                    "bodyweight_assisted", "bodyweight_assisted_reps" -> {
+                        val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                        max(0.0, bw - weightLb) * reps
+                    }
+                    else -> if (weightLb > 0.0) weightLb * reps else 0.0
                 }
             }
-            "bodyweight_assisted", "bodyweight_assisted_reps" -> {
+            LoadBasis.TOTAL_LOAD,
+            LoadBasis.UNILATERAL_SINGLE_SIDE -> if (weightLb > 0.0) weightLb * reps else 0.0
+            LoadBasis.PER_HAND_BILATERAL -> if (weightLb > 0.0) (weightLb * 2.0) * reps else 0.0
+            LoadBasis.BODYWEIGHT_ONLY -> {
                 val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
-                max(0.0, bw - weightLb) * reps
+                val eff = bw * set.bodyweightFactor.coerceAtLeast(0.0)
+                if (eff > 0.0) eff * reps else 0.0
             }
-            else -> if (weightLb > 0.0) weightLb * reps else 0.0
+            LoadBasis.BODYWEIGHT_WEIGHTED -> {
+                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                val eff = bw * set.bodyweightFactor.coerceAtLeast(0.0) + max(0.0, weightLb)
+                if (eff > 0.0) eff * reps else 0.0
+            }
+            LoadBasis.BODYWEIGHT_ASSISTED -> {
+                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                val eff = max(0.0, bw * set.bodyweightFactor.coerceAtLeast(0.0) - max(0.0, weightLb))
+                eff * reps
+            }
+            LoadBasis.REPS_ONLY,
+            LoadBasis.DURATION_ONLY,
+            LoadBasis.WEIGHT_DURATION -> 0.0
         }
     }
 
@@ -1106,6 +1187,382 @@ object TrainingAnalyticsEngine {
         packageName.contains("withings", ignoreCase = true) -> "Withings"
         packageName.isBlank() -> "Health Connect"
         else -> packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    }
+
+    // --- Exercise Library PRs, e1RM Trends & History Engine ---
+
+    /**
+     * Strictly matches sets to an exercise template by `exerciseTemplateId` so distinct
+     * equipment variants sharing the same title (e.g. Tonal vs. Gym Cable) never mix.
+     * Falls back to exact title match only for legacy sets missing a template ID.
+     */
+    fun setMatchesTemplate(set: WorkoutSetEntity, template: ExerciseTemplateEntity): Boolean {
+        val setTplId = set.exerciseTemplateId?.takeIf { it.isNotBlank() }
+        if (setTplId != null) return setTplId == template.id
+        return set.exerciseTitle.equals(template.title, ignoreCase = true)
+    }
+
+    /**
+     * Computes Epley e1RM (lb) for a single working set (1..10 reps).
+     * For per-hand dumbbells/handles, returns per-hand e1RM so it stays in the same intuitive
+     * units as Max Weight; for bodyweight/weighted-bodyweight, uses total effective load.
+     */
+    fun computeSetE1rmLb(
+        set: WorkoutSetEntity,
+        sortedBodyweights: List<BodyMeasurementEntity>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Double? {
+        if (!set.isCompleted) return null
+        if (set.setType.equals("warmup", ignoreCase = true)) return null
+        val reps = set.reps ?: return null
+        if (reps < 1 || reps > TrainingConfig.MAX_E1RM_REPS) return null
+
+        val loggedWeightLb = (set.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
+        val basis = LoadBasis.fromRaw(set.loadBasis)
+        val effectiveLoadLb: Double = when (basis) {
+            LoadBasis.LEGACY_HEVY -> {
+                if (set.exerciseType.equals("bodyweight_weighted", ignoreCase = true)) {
+                    val bwFactor = com.traininghub.app.data.repository.ExerciseCatalogClassifier
+                        .inferBodyweightFactor(set.exerciseTitle.lowercase())
+                    if (bwFactor > 0.0) {
+                        val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                        if (bw > 0.0) bw + max(0.0, loggedWeightLb) else loggedWeightLb
+                    } else {
+                        loggedWeightLb
+                    }
+                } else {
+                    loggedWeightLb
+                }
+            }
+            LoadBasis.TOTAL_LOAD,
+            LoadBasis.PER_HAND_BILATERAL,
+            LoadBasis.UNILATERAL_SINGLE_SIDE -> loggedWeightLb
+            LoadBasis.BODYWEIGHT_ONLY -> {
+                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                bw * set.bodyweightFactor.coerceAtLeast(0.0)
+            }
+            LoadBasis.BODYWEIGHT_WEIGHTED -> {
+                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                val base = bw * set.bodyweightFactor.coerceAtLeast(0.0)
+                if (base > 0.0) base + max(0.0, loggedWeightLb) else loggedWeightLb
+            }
+            LoadBasis.BODYWEIGHT_ASSISTED -> {
+                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                max(0.0, bw * set.bodyweightFactor.coerceAtLeast(0.0) - max(0.0, loggedWeightLb))
+            }
+            LoadBasis.REPS_ONLY,
+            LoadBasis.DURATION_ONLY,
+            LoadBasis.WEIGHT_DURATION -> 0.0
+        }
+
+        if (effectiveLoadLb <= 0.0) return null
+        return if (reps == 1) effectiveLoadLb else effectiveLoadLb * (1.0 + reps / 30.0)
+    }
+
+    fun computeExercisePrSummary(
+        template: ExerciseTemplateEntity,
+        allSets: List<WorkoutSetEntity>,
+        sortedBodyweights: List<BodyMeasurementEntity>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ExercisePrSummary {
+        val matching = allSets.filter { it.isCompleted && setMatchesTemplate(it, template) }
+        return computePrSummaryForMatchedSets(
+            exerciseKey = template.id,
+            templateId = template.id,
+            title = template.title,
+            matchingSets = matching,
+            sortedBodyweights = sortedBodyweights,
+            zoneId = zoneId
+        )
+    }
+
+    fun computeAllExercisePrSummaries(
+        templates: List<ExerciseTemplateEntity>,
+        allSets: List<WorkoutSetEntity>,
+        sortedBodyweights: List<BodyMeasurementEntity>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Map<String, ExercisePrSummary> {
+        val completed = allSets.filter { it.isCompleted }
+        val byTemplateId = completed
+            .filter { !it.exerciseTemplateId.isNullOrBlank() }
+            .groupBy { it.exerciseTemplateId!! }
+        val legacyByTitle = completed
+            .filter { it.exerciseTemplateId.isNullOrBlank() }
+            .groupBy { it.exerciseTitle.lowercase() }
+
+        val out = LinkedHashMap<String, ExercisePrSummary>(templates.size)
+        for (tpl in templates) {
+            val matched = byTemplateId[tpl.id].orEmpty() +
+                legacyByTitle[tpl.title.lowercase()].orEmpty()
+            if (matched.isNotEmpty()) {
+                out[tpl.id] = computePrSummaryForMatchedSets(
+                    exerciseKey = tpl.id,
+                    templateId = tpl.id,
+                    title = tpl.title,
+                    matchingSets = matched,
+                    sortedBodyweights = sortedBodyweights,
+                    zoneId = zoneId
+                )
+            }
+        }
+        return out
+    }
+
+    fun computeExerciseDetail(
+        template: ExerciseTemplateEntity,
+        allSets: List<WorkoutSetEntity>,
+        sortedBodyweights: List<BodyMeasurementEntity>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ExerciseDetailData {
+        val matching = allSets.filter { it.isCompleted && setMatchesTemplate(it, template) }
+        val prSummary = computePrSummaryForMatchedSets(
+            exerciseKey = template.id,
+            templateId = template.id,
+            title = template.title,
+            matchingSets = matching,
+            sortedBodyweights = sortedBodyweights,
+            zoneId = zoneId
+        )
+
+        val byWorkout = matching.groupBy { it.workoutId }
+        val sessions = mutableListOf<ExerciseHistorySession>()
+        val e1rmPoints = mutableListOf<ExerciseE1rmPoint>()
+
+        for ((workoutId, wSets) in byWorkout) {
+            val sorted = wSets.sortedWith(compareBy<WorkoutSetEntity> { it.exerciseIndex }.thenBy { it.setIndex })
+            val first = sorted.first()
+            var sessionVol = 0.0
+            var bestSessionE1rm: Double? = null
+            var bestTopWeight = 0.0
+            var bestTopReps = 0
+
+            val setItems = sorted.map { s ->
+                val vol = computeSetVolumeLb(s, sortedBodyweights, zoneId)
+                sessionVol += vol
+                val wLb = s.weightKg?.takeIf { it > 0.0 }?.let { it * TrainingConfig.LB_PER_KG }
+                val e1rm = computeSetE1rmLb(s, sortedBodyweights, zoneId)
+                if (e1rm != null && (bestSessionE1rm == null || e1rm > bestSessionE1rm!!)) {
+                    bestSessionE1rm = e1rm
+                    bestTopWeight = wLb ?: 0.0
+                    bestTopReps = s.reps ?: 0
+                }
+                ExerciseHistorySetItem(
+                    setIndex = s.setIndex,
+                    setType = s.setType,
+                    weightLb = wLb,
+                    reps = s.reps,
+                    rpe = s.rpe,
+                    durationSeconds = s.durationSeconds,
+                    side = s.side,
+                    loadBasis = s.loadBasis,
+                    volumeLb = vol.roundToLong()
+                )
+            }
+
+            if (bestSessionE1rm != null) {
+                e1rmPoints += ExerciseE1rmPoint(
+                    workoutId = workoutId,
+                    startEpochMs = first.startEpochMs,
+                    e1rmLb = bestSessionE1rm!!.roundToInt(),
+                    topWeightLb = bestTopWeight,
+                    topReps = bestTopReps
+                )
+            }
+
+            sessions += ExerciseHistorySession(
+                workoutId = workoutId,
+                workoutTitle = first.workoutTitle,
+                startEpochMs = first.startEpochMs,
+                notes = sorted.firstNotNullOfOrNull { it.exerciseNotes?.takeIf { n -> n.isNotBlank() } },
+                totalVolumeLb = sessionVol.roundToLong(),
+                bestE1rmLb = bestSessionE1rm?.roundToInt(),
+                sets = setItems
+            )
+        }
+
+        return ExerciseDetailData(
+            template = template,
+            prSummary = prSummary,
+            e1rmHistory = e1rmPoints.sortedBy { it.startEpochMs },
+            sessions = sessions.sortedByDescending { it.startEpochMs }
+        )
+    }
+
+    /**
+     * Evaluates whether a newly completed working set beats any historical PR for that exercise.
+     * Returns an empty set for warm-ups, incomplete sets, or when no prior baseline exists yet
+     * (set `requirePriorBaseline = false` to also award first-ever records).
+     */
+    fun detectNewPrsForSet(
+        previousPrs: ExercisePrSummary?,
+        candidateSet: WorkoutSetEntity,
+        currentSessionVolumeLb: Long? = null,
+        sortedBodyweights: List<BodyMeasurementEntity>,
+        requirePriorBaseline: Boolean = true,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Set<PrCategory> {
+        if (!candidateSet.isCompleted) return emptySet()
+        if (candidateSet.setType.equals("warmup", ignoreCase = true)) return emptySet()
+        if (requirePriorBaseline && (previousPrs == null || previousPrs.totalWorkingSets == 0)) {
+            return emptySet()
+        }
+
+        val beaten = linkedSetOf<PrCategory>()
+        val reps = candidateSet.reps ?: 0
+        val weightLb = (candidateSet.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
+        val setVolLb = computeSetVolumeLb(candidateSet, sortedBodyweights, zoneId).roundToLong()
+        val e1rmLb = computeSetE1rmLb(candidateSet, sortedBodyweights, zoneId)?.roundToInt()
+
+        if (weightLb > 0.0 && reps > 0) {
+            val prevMax = previousPrs?.heaviestWeightLb ?: 0.0
+            if (weightLb > prevMax + 0.05) {
+                beaten += PrCategory.HEAVIEST_WEIGHT
+            }
+        }
+        if (e1rmLb != null && e1rmLb > 0) {
+            val prevE1rm = previousPrs?.bestE1rmLb ?: 0
+            if (e1rmLb > prevE1rm) {
+                beaten += PrCategory.BEST_E1RM
+            }
+        }
+        if (setVolLb > 0L) {
+            val prevSetVol = previousPrs?.bestSetVolumeLb ?: 0L
+            if (setVolLb > prevSetVol) {
+                beaten += PrCategory.BEST_SET_VOLUME
+            }
+        }
+        if (currentSessionVolumeLb != null && currentSessionVolumeLb > 0L) {
+            val prevSessVol = previousPrs?.bestSessionVolumeLb ?: 0L
+            if (currentSessionVolumeLb > prevSessVol) {
+                beaten += PrCategory.BEST_SESSION_VOLUME
+            }
+        }
+        if (reps > 0) {
+            val prevReps = previousPrs?.bestReps ?: 0
+            if (reps > prevReps) {
+                beaten += PrCategory.BEST_REPS
+            }
+        }
+        return beaten
+    }
+
+    private fun computePrSummaryForMatchedSets(
+        exerciseKey: String,
+        templateId: String?,
+        title: String,
+        matchingSets: List<WorkoutSetEntity>,
+        sortedBodyweights: List<BodyMeasurementEntity>,
+        zoneId: ZoneId
+    ): ExercisePrSummary {
+        if (matchingSets.isEmpty()) {
+            return ExercisePrSummary(
+                exerciseKey = exerciseKey,
+                exerciseTemplateId = templateId,
+                exerciseTitle = title
+            )
+        }
+
+        var heaviestWeight: Double? = null
+        var heaviestReps: Int? = null
+        var heaviestDateMs: Long? = null
+
+        var bestE1rm: Double? = null
+        var bestE1rmLabel: String? = null
+        var bestE1rmDateMs: Long? = null
+
+        var bestSetVol: Long? = null
+        var bestSetVolLabel: String? = null
+        var bestSetVolDateMs: Long? = null
+
+        var bestReps: Int? = null
+        var bestRepsDateMs: Long? = null
+
+        var workingSetCount = 0
+        var lastPerformedMs: Long? = null
+        val sessionVolByWorkout = linkedMapOf<String, Pair<Long, Double>>() // workoutId -> (startMs, vol)
+
+        for (s in matchingSets) {
+            if (lastPerformedMs == null || s.startEpochMs > lastPerformedMs!!) {
+                lastPerformedMs = s.startEpochMs
+            }
+            val vol = computeSetVolumeLb(s, sortedBodyweights, zoneId)
+            val prevSess = sessionVolByWorkout[s.workoutId]
+            sessionVolByWorkout[s.workoutId] = (prevSess?.first ?: s.startEpochMs) to ((prevSess?.second ?: 0.0) + vol)
+
+            if (s.setType.equals("warmup", ignoreCase = true)) continue
+            workingSetCount++
+
+            val reps = s.reps ?: 0
+            val wLb = (s.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
+            val roundedW = if (wLb > 0.0) ((wLb * 2.0).roundToInt() / 2.0) else 0.0
+
+            if (roundedW > 0.0 && reps > 0) {
+                val isHeavier = heaviestWeight == null ||
+                    roundedW > heaviestWeight!! + 0.05 ||
+                    (abs(roundedW - heaviestWeight!!) <= 0.05 && reps > (heaviestReps ?: 0))
+                if (isHeavier) {
+                    heaviestWeight = roundedW
+                    heaviestReps = reps
+                    heaviestDateMs = s.startEpochMs
+                }
+            }
+
+            val e1rm = computeSetE1rmLb(s, sortedBodyweights, zoneId)
+            if (e1rm != null && (bestE1rm == null || e1rm > bestE1rm!!)) {
+                bestE1rm = e1rm
+                bestE1rmLabel = formatPrSetLabel(roundedW, reps)
+                bestE1rmDateMs = s.startEpochMs
+            }
+
+            val volLong = vol.roundToLong()
+            if (volLong > 0L && (bestSetVol == null || volLong > bestSetVol!!)) {
+                bestSetVol = volLong
+                bestSetVolLabel = formatPrSetLabel(roundedW, reps)
+                bestSetVolDateMs = s.startEpochMs
+            }
+
+            if (reps > 0 && (bestReps == null || reps > bestReps!!)) {
+                bestReps = reps
+                bestRepsDateMs = s.startEpochMs
+            }
+        }
+
+        val bestSessEntry = sessionVolByWorkout.values
+            .filter { it.second > 0.0 }
+            .maxByOrNull { it.second }
+
+        return ExercisePrSummary(
+            exerciseKey = exerciseKey,
+            exerciseTemplateId = templateId,
+            exerciseTitle = title,
+            heaviestWeightLb = heaviestWeight,
+            heaviestWeightReps = heaviestReps,
+            heaviestWeightDateMs = heaviestDateMs,
+            bestE1rmLb = bestE1rm?.roundToInt(),
+            bestE1rmSetLabel = bestE1rmLabel,
+            bestE1rmDateMs = bestE1rmDateMs,
+            bestSetVolumeLb = bestSetVol,
+            bestSetVolumeLabel = bestSetVolLabel,
+            bestSetVolumeDateMs = bestSetVolDateMs,
+            bestSessionVolumeLb = bestSessEntry?.second?.roundToLong(),
+            bestSessionVolumeDateMs = bestSessEntry?.first,
+            bestReps = bestReps,
+            bestRepsDateMs = bestRepsDateMs,
+            totalSessions = sessionVolByWorkout.size,
+            totalWorkingSets = workingSetCount,
+            lastPerformedMs = lastPerformedMs
+        )
+    }
+
+    private fun formatPrSetLabel(weightLb: Double, reps: Int): String {
+        val wStr = if (weightLb <= 0.0) {
+            "BW"
+        } else if (weightLb % 1.0 == 0.0) {
+            "${weightLb.toInt()} lb"
+        } else {
+            "${"%.1f".format(weightLb)} lb"
+        }
+        return if (reps > 0) "$wStr × $reps" else wStr
     }
 
     private fun decodeIntList(raw: String): List<Int> =
