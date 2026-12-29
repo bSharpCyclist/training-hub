@@ -210,69 +210,85 @@ fun DashboardScreen(
                 }
             }
 
-            // 0. Live BLE Heart Rate Recorder (one-tap Start/Stop)
+            // 0. Quick Launchers: Start Workout (auto-links Garmin HR) + Start Ride
+            if (hrRecordingState.isRecording && !isWorkoutActive && !isAirBikeRecording) {
+                item {
+                    LiveHrRecorderCard(
+                        hasSavedHrDevice = hasSavedHrDevice,
+                        savedHrDeviceName = savedHrDeviceName,
+                        userMaxHrBpm = userMaxHrBpm,
+                        bleHrStatus = bleHrStatus,
+                        recordingState = hrRecordingState,
+                        onStartRecording = { requestAndStartRecording() },
+                        onStopRecording = onStopHrRecording,
+                        onOpenSettings = onOpenSettings
+                    )
+                }
+            }
+
             item {
-                LiveHrRecorderCard(
+                QuickWorkoutLauncherCard(
+                    isWorkoutActive = isWorkoutActive,
                     hasSavedHrDevice = hasSavedHrDevice,
                     savedHrDeviceName = savedHrDeviceName,
                     userMaxHrBpm = userMaxHrBpm,
                     bleHrStatus = bleHrStatus,
-                    recordingState = hrRecordingState,
-                    onStartRecording = { requestAndStartRecording() },
-                    onStopRecording = onStopHrRecording,
-                    onOpenSettings = onOpenSettings
+                    hrRecordingState = hrRecordingState,
+                    onClick = {
+                        if (isWorkoutActive) onOpenActiveWorkout()
+                        else showStartWorkoutDialog = true
+                    }
                 )
             }
 
-            // 0b. Quick Air-Bike Live Ride launcher when bike paired or ride active
-            if (hasSavedBikeDevice || isAirBikeRecording) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isAirBikeRecording) {
-                                ChartPalette.SeriesOrange.copy(alpha = 0.14f)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            }
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        shape = RoundedCornerShape(12.dp),
+            // 0b. Quick Air-Bike Live Ride launcher
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isAirBikeRecording) {
+                            ChartPalette.SeriesOrange.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenAirBikeRide)
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onOpenAirBikeRide)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.DirectionsBike,
-                                contentDescription = null,
-                                tint = ChartPalette.SeriesOrange,
-                                modifier = Modifier.size(22.dp)
+                        Icon(
+                            Icons.AutoMirrored.Filled.DirectionsBike,
+                            contentDescription = null,
+                            tint = ChartPalette.SeriesOrange,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isAirBikeRecording) "Air-Bike Ride in Progress" else "REP Strive Air Bike",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isAirBikeRecording) "Air-Bike Ride in Progress" else "REP Strive Air Bike",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (isAirBikeRecording) {
-                                        "Tap to return to live intervals & Watts/RPM display"
-                                    } else {
-                                        "Live Watts, RPM, VPR resistance, HR & interval timer"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(onClick = onOpenAirBikeRide) {
-                                Text(if (isAirBikeRecording) "Open" else "Ride")
-                            }
+                            Text(
+                                text = when {
+                                    isAirBikeRecording -> "Tap to return to live intervals & Watts/RPM display"
+                                    hasSavedBikeDevice -> "Live Watts, RPM, VPR resistance, HR & interval timer"
+                                    else -> "Pair your Air Bike in Settings or ride with manual VPR"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = onOpenAirBikeRide) {
+                            Text(if (isAirBikeRecording) "Open" else "Start Ride")
                         }
                     }
                 }
@@ -461,7 +477,7 @@ fun DashboardScreen(
 
     deletingWorkout?.let { target ->
         val linkedHr = target.hrDetail
-        var alsoDeleteHr by remember(target.workoutId) { mutableStateOf(false) }
+        var alsoDeleteHr by remember(target.workoutId) { mutableStateOf(true) }
 
         AlertDialog(
             onDismissRequest = { deletingWorkout = null },
@@ -1044,6 +1060,88 @@ private fun RideRowItem(ride: RideSummaryRow, onClick: () -> Unit) {
             contentDescription = "Inspect sprints",
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun QuickWorkoutLauncherCard(
+    isWorkoutActive: Boolean,
+    hasSavedHrDevice: Boolean,
+    savedHrDeviceName: String,
+    userMaxHrBpm: Int,
+    bleHrStatus: BleHrStatusSnapshot,
+    hrRecordingState: HrRecordingState,
+    onClick: () -> Unit
+) {
+    val liveBpm = hrRecordingState.liveBpm ?: bleHrStatus.liveBpm
+    val liveZone = liveBpm?.let { TrainingAnalyticsEngine.hrZoneForBpm(it, userMaxHrBpm) }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isWorkoutActive) {
+                ChartPalette.SeriesEmerald.copy(alpha = 0.14f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.FitnessCenter,
+                contentDescription = null,
+                tint = ChartPalette.SeriesEmerald,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isWorkoutActive) "Workout in Progress" else "Strength Workout",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = when {
+                    isWorkoutActive && hrRecordingState.isRecording && liveBpm != null -> {
+                        val z = liveZone?.let { " · Z$it" }.orEmpty()
+                        "$liveBpm bpm$z · Tap to return to active workout"
+                    }
+                    isWorkoutActive -> "Tap to return to your active workout"
+                    hasSavedHrDevice -> buildString {
+                        val strap = savedHrDeviceName.ifBlank { "Garmin HRM" }
+                        if (bleHrStatus.liveBpm != null) {
+                            append("$strap · ${bleHrStatus.liveBpm} bpm")
+                        } else {
+                            append("$strap ready")
+                        }
+                        bleHrStatus.batteryPercent?.let { append(" · $it%") }
+                        append(" · Auto-records HR")
+                    }
+                    else -> "Log sets, weights, reps, PRs & rest timer"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onClick) {
+                Text(if (isWorkoutActive) "Open" else "Start Workout")
+            }
+        }
     }
 }
 

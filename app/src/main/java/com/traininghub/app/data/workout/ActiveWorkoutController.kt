@@ -604,10 +604,10 @@ class ActiveWorkoutController(
         checkpointJob = null
 
         if (!cur.isEditingCompleted) {
-            dao.deleteWorkoutAndSets(cur.workoutId)
             if (cur.hrAutoLinked && hrRecorder.recordingState.value.isRecording) {
-                hrRecorder.stopRecordingAndSaveSuspend(linkedWorkoutId = null)
+                hrRecorder.discardRecording()
             }
+            dao.deleteWorkoutAndSets(cur.workoutId, deleteLinkedHr = true)
         }
 
         undoStack.clear()

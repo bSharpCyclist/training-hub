@@ -297,6 +297,35 @@ class HrRecordingController(
         return savedEntity to summary
     }
 
+    suspend fun discardRecording() {
+        if (!_recordingState.value.isRecording) return
+        val sessionId = activeSessionId
+
+        measurementJob?.cancel()
+        measurementJob = null
+        tickerJob?.cancel()
+        tickerJob = null
+
+        bleManager.setAutoReconnect(false)
+        bleManager.disconnectHeartRate()
+
+        synchronized(samplesLock) {
+            timeSecSamples.clear()
+            bpmSamples.clear()
+            rrMsSamples.clear()
+            bpmSum = 0L
+            bpmMax = 0
+            bpmMin = Int.MAX_VALUE
+        }
+        if (sessionId != null) {
+            withContext(Dispatchers.IO) { dao.deleteHrSession(sessionId) }
+        }
+        activeSessionId = null
+        activeLinkedWorkoutId = null
+        _recordingState.value = HrRecordingState(isRecording = false)
+        BleRecordingService.stopIfIdle(appContext)
+    }
+
     fun clearSavedMessage() {
         _recordingState.update { it.copy(lastSavedMessage = null) }
     }
