@@ -69,6 +69,7 @@ class HrRecordingController(
     private var activeStartMs: Long = 0L
     private var activeDeviceAddress: String = ""
     private var activeDeviceName: String = ""
+    private var activeLinkedWorkoutId: String? = null
 
     private var measurementJob: Job? = null
     private var tickerJob: Job? = null
@@ -113,8 +114,21 @@ class HrRecordingController(
         }
     }
 
-    fun startRecording(deviceAddress: String, deviceName: String): Boolean {
-        if (_recordingState.value.isRecording) return true
+    fun attachLinkedWorkout(workoutId: String?) {
+        activeLinkedWorkoutId = workoutId
+    }
+
+    fun startRecording(
+        deviceAddress: String,
+        deviceName: String,
+        linkedWorkoutId: String? = null
+    ): Boolean {
+        if (_recordingState.value.isRecording) {
+            if (!linkedWorkoutId.isNullOrBlank()) {
+                activeLinkedWorkoutId = linkedWorkoutId
+            }
+            return true
+        }
         val cleanAddress = deviceAddress.trim()
         if (cleanAddress.isBlank()) return false
         val cleanName = deviceName.trim().ifBlank { "Garmin HRM" }
@@ -135,6 +149,7 @@ class HrRecordingController(
         activeStartMs = startMs
         activeDeviceAddress = cleanAddress
         activeDeviceName = cleanName
+        activeLinkedWorkoutId = linkedWorkoutId
 
         val currentBle = bleManager.status.value
         _recordingState.value = HrRecordingState(
@@ -230,8 +245,24 @@ class HrRecordingController(
         }
     }
 
-    fun stopRecordingAndSave(onComplete: ((String) -> Unit)? = null) {
+    fun stopRecordingAndSave(
+        linkedWorkoutId: String? = null,
+        onComplete: ((String) -> Unit)? = null
+    ) {
         if (!_recordingState.value.isRecording) return
+        scope.launch {
+            val (_, summary) = stopRecordingAndSaveSuspend(linkedWorkoutId)
+            onComplete?.invoke(summary)
+        }
+    }
+
+    suspend fun stopRecordingAndSaveSuspend(
+        linkedWorkoutId: String? = null
+    ): Pair<HrSessionEntity?, String> {
+        if (!_recordingState.value.isRecording) return null to ""
+        if (!linkedWorkoutId.isNullOrBlank()) {
+            activeLinkedWorkoutId = linkedWorkoutId
+        }
         val endMs = System.currentTimeMillis()
         val sessionId = activeSessionId
 
@@ -242,29 +273,28 @@ class HrRecordingController(
 
         bleManager.setAutoReconnect(false)
         bleManager.disconnectHeartRate()
-        BleRecordingService.stop(appContext)
 
-        scope.launch {
-            val savedEntity = checkpointToRoom(isInProgress = false, endEpochMs = endMs)
-            val summary = if (savedEntity != null && savedEntity.sampleCount > 0) {
-                val durMin = (((savedEntity.endEpochMs - savedEntity.startEpochMs).coerceAtLeast(0L)) / 60_000.0)
-                    .roundToInt()
-                    .coerceAtLeast(1)
-                "Saved ${durMin}m HR recording (${savedEntity.sampleCount} samples · Avg ${savedEntity.avgHr} / Max ${savedEntity.maxHr} bpm)"
-            } else {
-                if (sessionId != null) {
-                    withContext(Dispatchers.IO) { dao.deleteHrSession(sessionId) }
-                }
-                "Stopped HR recording (no heart rate samples received)"
+        val savedEntity = checkpointToRoom(isInProgress = false, endEpochMs = endMs)
+        val summary = if (savedEntity != null && savedEntity.sampleCount > 0) {
+            val durMin = (((savedEntity.endEpochMs - savedEntity.startEpochMs).coerceAtLeast(0L)) / 60_000.0)
+                .roundToInt()
+                .coerceAtLeast(1)
+            "Saved ${durMin}m HR recording (${savedEntity.sampleCount} samples · Avg ${savedEntity.avgHr} / Max ${savedEntity.maxHr} bpm)"
+        } else {
+            if (sessionId != null) {
+                withContext(Dispatchers.IO) { dao.deleteHrSession(sessionId) }
             }
-
-            activeSessionId = null
-            _recordingState.value = HrRecordingState(
-                isRecording = false,
-                lastSavedMessage = summary
-            )
-            onComplete?.invoke(summary)
+            "Stopped HR recording (no heart rate samples received)"
         }
+
+        activeSessionId = null
+        activeLinkedWorkoutId = null
+        _recordingState.value = HrRecordingState(
+            isRecording = false,
+            lastSavedMessage = summary
+        )
+        BleRecordingService.stopIfIdle(appContext)
+        return savedEntity to summary
     }
 
     fun clearSavedMessage() {
@@ -276,6 +306,7 @@ class HrRecordingController(
         endEpochMs: Long
     ): HrSessionEntity? {
         val sid = activeSessionId ?: return null
+        val linkedId = activeLinkedWorkoutId
         val snapshot: HrSessionEntity? = synchronized(samplesLock) {
             if (bpmSamples.isEmpty()) {
                 null
@@ -297,7 +328,7 @@ class HrRecordingController(
                     timeSecJson = json.encodeToString(timeSecSamples.toList()),
                     bpmJson = json.encodeToString(bpmSamples.toList()),
                     rrMsJson = json.encodeToString(rrMsSamples.toList()),
-                    linkedWorkoutId = null,
+                    linkedWorkoutId = linkedId,
                     isInProgress = isInProgress
                 )
             }

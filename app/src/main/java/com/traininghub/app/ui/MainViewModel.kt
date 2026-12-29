@@ -40,6 +40,10 @@ import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.RoutineRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
+import com.traininghub.app.data.workout.ActiveWorkoutController
+import com.traininghub.app.data.workout.ActiveWorkoutState
+import com.traininghub.app.data.workout.CompletedWorkoutSummary
+import com.traininghub.app.data.workout.WorkoutCommand
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.ExerciseDetailData
@@ -89,6 +93,7 @@ class MainViewModel(
     private val hrRecorder: HrRecordingController,
     private val bleBikeClient: BleBikeClient,
     private val airBikeRecorder: AirBikeRecordingController,
+    private val activeWorkoutController: ActiveWorkoutController,
     private val healthConnectRepo: HealthConnectRepository,
     private val backupRepo: BackupRepository
 ) : ViewModel() {
@@ -104,7 +109,12 @@ class MainViewModel(
     val hrRecordingState: StateFlow<HrRecordingState> = hrRecorder.recordingState
     val bleBikeStatus: StateFlow<BleBikeStatusSnapshot> = bleBikeClient.status
     val airBikeRecordingState: StateFlow<AirBikeRecordingState> = airBikeRecorder.state
+    val activeWorkoutState: StateFlow<ActiveWorkoutState> = activeWorkoutController.state
+    val lastCompletedWorkoutSummary: StateFlow<CompletedWorkoutSummary?> = activeWorkoutController.lastCompletedSummary
     val healthConnectStatus: StateFlow<HealthConnectStatus> = healthConnectRepo.status
+
+    private val _workoutError = MutableStateFlow<String?>(null)
+    val workoutError: StateFlow<String?> = _workoutError.asStateFlow()
 
     private val _isSyncingHealthConnect = MutableStateFlow(false)
     val isSyncingHealthConnect: StateFlow<Boolean> = _isSyncingHealthConnect.asStateFlow()
@@ -1660,6 +1670,115 @@ class MainViewModel(
         }
     }
 
+    // --- Live Active Workout Runner & Workout History Editing ---
+
+    fun isHealthConnectAutoShareEnabled(): Boolean = credentials.healthConnectAutoShareBleWorkouts
+
+    fun startWorkoutFromRoutine(routine: RoutineEntity, onStarted: () -> Unit) {
+        viewModelScope.launch {
+            _workoutError.value = null
+            if (activeWorkoutController.state.value.isActive) {
+                onStarted()
+                return@launch
+            }
+            val started = activeWorkoutController.startFromRoutine(routine)
+            if (started) onStarted()
+        }
+    }
+
+    fun startBlankWorkout(title: String = "Quick Workout", onStarted: () -> Unit) {
+        viewModelScope.launch {
+            _workoutError.value = null
+            if (activeWorkoutController.state.value.isActive) {
+                onStarted()
+                return@launch
+            }
+            val started = activeWorkoutController.startBlankWorkout(title)
+            if (started) onStarted()
+        }
+    }
+
+    fun editCompletedWorkout(workoutId: String, onStarted: () -> Unit) {
+        viewModelScope.launch {
+            _workoutError.value = null
+            if (activeWorkoutController.state.value.isActive) {
+                _syncBanner.value = "Finish or discard your active workout before editing another workout."
+                return@launch
+            }
+            val started = activeWorkoutController.startEditingCompletedWorkout(workoutId)
+            if (started) onStarted()
+            else _syncBanner.value = "Could not load workout for editing."
+        }
+    }
+
+    fun deleteCompletedWorkout(workoutId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteWorkoutAndSets(workoutId)
+            _syncBanner.value = "Deleted workout."
+        }
+    }
+
+    fun dispatchWorkoutCommand(command: WorkoutCommand) {
+        _workoutError.value = null
+        activeWorkoutController.dispatch(command)
+    }
+
+    fun toggleWorkoutHrRecording() {
+        activeWorkoutController.toggleWorkoutHrRecording()
+    }
+
+    fun addExerciseToActiveWorkout(template: ExerciseTemplateEntity) {
+        activeWorkoutController.addExerciseByTemplate(template)
+    }
+
+    fun swapExerciseInActiveWorkout(exerciseIndex: Int, template: ExerciseTemplateEntity) {
+        activeWorkoutController.swapExerciseByTemplate(exerciseIndex, template)
+    }
+
+    fun finishActiveWorkout(
+        title: String,
+        notes: String,
+        updateSourceRoutine: Boolean,
+        shareToHealthConnect: Boolean,
+        onFinished: (wasEditingCompleted: Boolean) -> Unit
+    ) {
+        val wasEditing = activeWorkoutController.state.value.isEditingCompleted
+        viewModelScope.launch {
+            _workoutError.value = null
+            val res = activeWorkoutController.finishWorkout(
+                finalTitle = title,
+                finalNotes = notes,
+                updateSourceRoutine = updateSourceRoutine
+            )
+            res.onSuccess { summary ->
+                if (wasEditing) {
+                    activeWorkoutController.clearCompletedSummary()
+                    _syncBanner.value = "Updated \"${summary.workoutRow.title}\"."
+                } else {
+                    _syncBanner.value = "Saved \"${summary.workoutRow.title}\" (${summary.workoutRow.workingSets} sets · ${Formatters.commaLong(summary.workoutRow.volumeLb)} lb)"
+                    if (shareToHealthConnect) {
+                        shareWorkoutToHealthConnect(summary.workoutRow)
+                    }
+                }
+                onFinished(wasEditing)
+            }.onFailure { err ->
+                _workoutError.value = err.message ?: "Could not finish workout."
+            }
+        }
+    }
+
+    fun discardActiveWorkout(onDiscarded: () -> Unit) {
+        viewModelScope.launch {
+            _workoutError.value = null
+            activeWorkoutController.discardWorkout()
+            onDiscarded()
+        }
+    }
+
+    fun clearCompletedWorkoutSummary() {
+        activeWorkoutController.clearCompletedSummary()
+    }
+
     fun clearLocalCache() {
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllTrainingCache()
@@ -1672,7 +1791,7 @@ class MainViewModel(
                 it.copy(
                     lastSyncEpochMs = 0L,
                     lastSyncSummary = "",
-                    statusBanner = "Cloud & Health Connect cache cleared (local exercises, bodyweights, BLE HR & Air-Bike rides preserved). Tap Sync Now to re-download."
+                    statusBanner = "Cloud & Health Connect cache cleared (local workouts, routines, exercises, bodyweights, BLE HR & Air-Bike rides preserved). Tap Sync Now to re-download."
                 )
             }
         }
@@ -1725,6 +1844,7 @@ class MainViewModel(
         private val hrRecorder: HrRecordingController,
         private val bleBikeClient: BleBikeClient,
         private val airBikeRecorder: AirBikeRecordingController,
+        private val activeWorkoutController: ActiveWorkoutController,
         private val healthConnectRepo: HealthConnectRepository,
         private val backupRepo: BackupRepository
     ) : ViewModelProvider.Factory {
@@ -1742,6 +1862,7 @@ class MainViewModel(
                 hrRecorder = hrRecorder,
                 bleBikeClient = bleBikeClient,
                 airBikeRecorder = airBikeRecorder,
+                activeWorkoutController = activeWorkoutController,
                 healthConnectRepo = healthConnectRepo,
                 backupRepo = backupRepo
             ) as T

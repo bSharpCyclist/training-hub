@@ -853,11 +853,23 @@ object TrainingAnalyticsEngine {
                                     weightLb = st.weightKg?.takeIf { it > 0.0 }?.let { it * TrainingConfig.LB_PER_KG },
                                     reps = st.reps,
                                     rpe = st.rpe,
-                                    durationSeconds = st.durationSeconds
+                                    durationSeconds = st.durationSeconds,
+                                    side = st.side,
+                                    completedAtEpochMs = st.completedAtEpochMs
                                 )
                             }
                         )
                     }
+
+                val overlayBands = if (bleDetail != null) {
+                    computeWorkoutExerciseHrOverlay(
+                        workoutSets = w.exercisesByIdx.values.flatten(),
+                        hrDetail = bleDetail
+                    )
+                } else {
+                    emptyList()
+                }
+                val isLocalWorkout = w.id.startsWith("local_wk_")
 
                 WorkoutLogRow(
                     workoutId = w.id,
@@ -872,7 +884,83 @@ object TrainingAnalyticsEngine {
                     hrSource = hrSource,
                     hrDetail = bleDetail,
                     topSetsSummary = topSummary,
-                    exercises = exercises
+                    exercises = exercises,
+                    exerciseOverlayBands = overlayBands,
+                    source = if (isLocalWorkout) "LOCAL" else "HEVY"
+                )
+            }
+    }
+
+    /**
+     * Aligns completed sets (via `completedAtEpochMs`) onto the workout's 1 Hz BLE heart-rate
+     * timeline to produce shaded exercise bands, set completion markers, and per-exercise HR stats.
+     */
+    fun computeWorkoutExerciseHrOverlay(
+        workoutSets: List<WorkoutSetEntity>,
+        hrDetail: WorkoutHrDetail
+    ): List<com.traininghub.app.domain.model.WorkoutExerciseTimelineBand> {
+        val points = hrDetail.points
+        if (points.isEmpty()) return emptyList()
+        val maxT = max(1, hrDetail.durationSec)
+        val stampedSets = workoutSets.filter { it.isCompleted && it.completedAtEpochMs != null }
+        if (stampedSets.isEmpty()) return emptyList()
+
+        return stampedSets
+            .groupBy { it.exerciseIndex }
+            .entries
+            .sortedBy { it.key }
+            .mapNotNull { (exIdx, exSets) ->
+                val sorted = exSets.sortedBy { it.completedAtEpochMs ?: 0L }
+                val title = sorted.first().exerciseTitle
+                val markers = sorted.map { st ->
+                    val rawSec = (((st.completedAtEpochMs ?: hrDetail.startEpochMs) - hrDetail.startEpochMs) / 1_000L)
+                        .toInt()
+                        .coerceIn(0, maxT)
+                    val nearestBpm = points.minByOrNull { abs(it.tSec - rawSec) }?.bpm
+                    val wLb = st.weightKg?.takeIf { it > 0.0 }?.let { it * TrainingConfig.LB_PER_KG }
+                    val label = buildString {
+                        if (st.setType.equals("warmup", true)) append("W ")
+                        if (!st.side.isNullOrBlank()) append("${st.side} ")
+                        if (wLb != null) {
+                            val r = (wLb * 2.0).roundToInt() / 2.0
+                            append(if (r % 1.0 == 0.0) "${r.toInt()}lb" else "${"%.1f".format(r)}lb")
+                        } else {
+                            append("BW")
+                        }
+                        if (st.reps != null && st.reps > 0) append("×${st.reps}")
+                        else if (st.durationSeconds != null && st.durationSeconds > 0) append(" ${st.durationSeconds}s")
+                    }
+                    com.traininghub.app.domain.model.WorkoutSetMarker(
+                        tSec = rawSec,
+                        setLabel = label,
+                        bpmAtSet = nearestBpm
+                    )
+                }
+                if (markers.isEmpty()) return@mapNotNull null
+
+                // Give the first set a 25-second lead-in (active set effort) and 5-second tail
+                val firstSec = markers.minOf { it.tSec }
+                val lastSec = markers.maxOf { it.tSec }
+                val bandStart = (firstSec - 25).coerceAtLeast(0)
+                val bandEnd = (lastSec + 5).coerceAtMost(maxT).coerceAtLeast(bandStart + 1)
+
+                val bandPoints = points.filter { it.tSec in bandStart..bandEnd }
+                val bandAvgHr = if (bandPoints.isNotEmpty()) {
+                    bandPoints.map { it.bpm }.average().roundToInt()
+                } else {
+                    markers.mapNotNull { it.bpmAtSet }.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+                }
+                val bandMaxHr = bandPoints.maxOfOrNull { it.bpm }
+                    ?: markers.mapNotNull { it.bpmAtSet }.maxOrNull()
+
+                com.traininghub.app.domain.model.WorkoutExerciseTimelineBand(
+                    exerciseIndex = exIdx,
+                    exerciseTitle = title,
+                    startSec = bandStart,
+                    endSec = bandEnd,
+                    avgHr = bandAvgHr,
+                    maxHr = bandMaxHr,
+                    setMarkers = markers
                 )
             }
     }

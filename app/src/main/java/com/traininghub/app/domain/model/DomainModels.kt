@@ -154,6 +154,22 @@ data class WorkoutHrDetail(
     val points: List<HrStreamPoint>
 )
 
+data class WorkoutSetMarker(
+    val tSec: Int,
+    val setLabel: String,
+    val bpmAtSet: Int?
+)
+
+data class WorkoutExerciseTimelineBand(
+    val exerciseIndex: Int,
+    val exerciseTitle: String,
+    val startSec: Int,
+    val endSec: Int,
+    val avgHr: Int?,
+    val maxHr: Int?,
+    val setMarkers: List<WorkoutSetMarker> = emptyList()
+)
+
 data class WorkoutLogRow(
     val workoutId: String,
     val startEpochMs: Long,
@@ -167,7 +183,9 @@ data class WorkoutLogRow(
     val hrSource: HrDataSource = HrDataSource.NONE,
     val hrDetail: WorkoutHrDetail? = null,
     val topSetsSummary: String,
-    val exercises: List<WorkoutExerciseDetail> = emptyList()
+    val exercises: List<WorkoutExerciseDetail> = emptyList(),
+    val exerciseOverlayBands: List<WorkoutExerciseTimelineBand> = emptyList(),
+    val source: String = "HEVY"
 )
 
 data class WorkoutExerciseDetail(
@@ -181,7 +199,9 @@ data class WorkoutSetDetail(
     val weightLb: Double?,
     val reps: Int?,
     val rpe: Double?,
-    val durationSeconds: Int?
+    val durationSeconds: Int?,
+    val side: String? = null,
+    val completedAtEpochMs: Long? = null
 )
 
 data class HealthConnectExerciseRow(

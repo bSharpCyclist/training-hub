@@ -71,6 +71,8 @@ import com.traininghub.app.ui.settings.SettingsScreen
 import com.traininghub.app.ui.theme.ChartPalette
 import com.traininghub.app.ui.theme.LocalAppChromeColors
 import com.traininghub.app.ui.theme.TrainingHubTheme
+import com.traininghub.app.ui.workout.ActiveWorkoutScreen
+import com.traininghub.app.ui.workout.WorkoutSummaryScreen
 
 private enum class MainTab(val route: String, val label: String, val icon: ImageVector) {
     Dashboard("dashboard", "Dashboard", Icons.Default.Dashboard),
@@ -84,6 +86,8 @@ private const val ROUTE_ROUTINE_REVIEW = "routine_review"
 private const val ROUTE_AIRBIKE_RIDE = "airbike_ride"
 private const val ROUTE_EXERCISE_LIBRARY = "exercise_library"
 private const val ROUTE_EXERCISE_DETAIL = "exercise_detail"
+private const val ROUTE_ACTIVE_WORKOUT = "active_workout"
+private const val ROUTE_WORKOUT_SUMMARY = "workout_summary"
 
 class MainActivity : ComponentActivity() {
 
@@ -101,6 +105,7 @@ class MainActivity : ComponentActivity() {
             hrRecorder = app.hrRecordingController,
             bleBikeClient = app.bleBikeClient,
             airBikeRecorder = app.airBikeRecordingController,
+            activeWorkoutController = app.activeWorkoutController,
             healthConnectRepo = app.healthConnectRepository,
             backupRepo = app.backupRepository
         )
@@ -255,6 +260,9 @@ private fun TrainingHubRoot(
     val hrRecordingState by viewModel.hrRecordingState.collectAsState()
     val bleBikeStatus by viewModel.bleBikeStatus.collectAsState()
     val airBikeRecordingState by viewModel.airBikeRecordingState.collectAsState()
+    val activeWorkoutState by viewModel.activeWorkoutState.collectAsState()
+    val lastCompletedWorkoutSummary by viewModel.lastCompletedWorkoutSummary.collectAsState()
+    val workoutError by viewModel.workoutError.collectAsState()
     val healthConnectStatus by viewModel.healthConnectStatus.collectAsState()
     val isSyncingHealthConnect by viewModel.isSyncingHealthConnect.collectAsState()
     val sharingHealthConnectKey by viewModel.sharingHealthConnectKey.collectAsState()
@@ -313,7 +321,49 @@ private fun TrainingHubRoot(
         bottomBar = {
             if (showBottomBar) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (airBikeRecordingState.isRecording) {
+                    if (activeWorkoutState.isActive) {
+                        Surface(
+                            color = ChartPalette.SeriesEmerald.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.FitnessCenter,
+                                    contentDescription = null,
+                                    tint = ChartPalette.SeriesEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                val summaryText = buildString {
+                                    append(activeWorkoutState.title.ifBlank { "Workout" })
+                                    if (!activeWorkoutState.isEditingCompleted) {
+                                        append(" · ${Formatters.mmss(activeWorkoutState.elapsedSec)}")
+                                    }
+                                    if (activeWorkoutState.restTimer.isRunning) {
+                                        append(" · Rest ${Formatters.mmss(activeWorkoutState.restTimer.remainingSec)}")
+                                    }
+                                    if (hrRecordingState.isRecording && hrRecordingState.liveBpm != null) {
+                                        append(" · ${hrRecordingState.liveBpm} bpm")
+                                    }
+                                }
+                                Text(
+                                    text = summaryText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ChartPalette.SeriesEmerald,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { navController.navigate(ROUTE_ACTIVE_WORKOUT) }) {
+                                    Text("Open", color = ChartPalette.SeriesEmerald)
+                                }
+                            }
+                        }
+                    } else if (airBikeRecordingState.isRecording) {
                         Surface(
                             color = ChartPalette.SeriesOrange.copy(alpha = 0.14f),
                             modifier = Modifier.fillMaxWidth()
@@ -417,6 +467,8 @@ private fun TrainingHubRoot(
                     DashboardScreen(
                         data = dashboardData,
                         bodyMeasurements = bodyMeasurements,
+                        routines = routines,
+                        isWorkoutActive = activeWorkoutState.isActive,
                         isSyncing = isSyncing,
                         lastSyncEpochMs = settingsState.lastSyncEpochMs,
                         syncMessage = syncBanner,
@@ -436,6 +488,17 @@ private fun TrainingHubRoot(
                         onSyncNow = { viewModel.syncNow(forceFull = false) },
                         onOpenSettings = { navigateToTab(MainTab.Settings) },
                         onOpenAirBikeRide = { navController.navigate(ROUTE_AIRBIKE_RIDE) },
+                        onStartBlankWorkout = {
+                            viewModel.startBlankWorkout { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
+                        },
+                        onStartRoutineWorkout = { routine ->
+                            viewModel.startWorkoutFromRoutine(routine) { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
+                        },
+                        onOpenActiveWorkout = { navController.navigate(ROUTE_ACTIVE_WORKOUT) },
+                        onEditWorkout = { workoutId ->
+                            viewModel.editCompletedWorkout(workoutId) { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
+                        },
+                        onDeleteWorkout = { workoutId -> viewModel.deleteCompletedWorkout(workoutId) },
                         onRideClick = { rideId ->
                             viewModel.openRideDetail(rideId)
                             navController.navigate(ROUTE_RIDE_DETAIL)
@@ -548,6 +611,7 @@ private fun TrainingHubRoot(
                         folders = folders,
                         routines = routines,
                         exerciseCount = templates.count { !it.isArchived },
+                        isWorkoutActive = activeWorkoutState.isActive,
                         hasGeminiKey = settingsState.geminiApiKey.isNotBlank(),
                         statusBanner = routineBanner,
                         importError = routineImportError,
@@ -556,6 +620,16 @@ private fun TrainingHubRoot(
                         onDismissBanner = { viewModel.setRoutineBanner(null) },
                         onClearImportError = { viewModel.clearRoutineImportError() },
                         onOpenExerciseLibrary = { navController.navigate(ROUTE_EXERCISE_LIBRARY) },
+                        onStartBlankWorkout = {
+                            if (activeWorkoutState.isActive) {
+                                navController.navigate(ROUTE_ACTIVE_WORKOUT)
+                            } else {
+                                viewModel.startBlankWorkout { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
+                            }
+                        },
+                        onStartRoutineWorkout = { routine ->
+                            viewModel.startWorkoutFromRoutine(routine) { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
+                        },
                         onEditRoutine = { draft ->
                             viewModel.setRoutineDraftForReview(draft)
                             navController.navigate(ROUTE_ROUTINE_REVIEW)
@@ -590,6 +664,78 @@ private fun TrainingHubRoot(
                         onAskGeminiToAdjust = { routine, folderName ->
                             viewModel.prepareAdjustRoutineCoachPrompt(routine, folderName)
                             navigateToTab(MainTab.Coach)
+                        }
+                    )
+                }
+
+                composable(ROUTE_ACTIVE_WORKOUT) {
+                    ActiveWorkoutScreen(
+                        state = activeWorkoutState,
+                        hrRecordingState = hrRecordingState,
+                        hasSavedHrDevice = settingsState.savedHrDeviceAddress.isNotBlank(),
+                        userMaxHrBpm = settingsState.userMaxHrBpm,
+                        templates = templates,
+                        prSummaries = exercisePrSummaries,
+                        hasHealthConnectConnected = healthConnectStatus.isConnected,
+                        defaultAutoShareHealthConnect = viewModel.isHealthConnectAutoShareEnabled(),
+                        errorMessage = workoutError,
+                        onMinimize = { navController.popBackStack() },
+                        onDispatch = { cmd -> viewModel.dispatchWorkoutCommand(cmd) },
+                        onToggleHrRecording = { viewModel.toggleWorkoutHrRecording() },
+                        onAddExercise = { tpl -> viewModel.addExerciseToActiveWorkout(tpl) },
+                        onSwapExercise = { idx, tpl -> viewModel.swapExerciseInActiveWorkout(idx, tpl) },
+                        onCreateLocalExercise = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, onCreated ->
+                            viewModel.createLocalExerciseForRoutine(
+                                title = title,
+                                equipment = eq,
+                                tonalAttachment = att,
+                                variantTag = variant,
+                                primaryMuscle = muscle,
+                                loadBasis = basis,
+                                bodyweightFactor = bwFactor,
+                                implementWeightLb = barLb,
+                                defaultRestSeconds = restSec,
+                                notes = notes,
+                                onCreated = onCreated
+                            )
+                        },
+                        onFinishWorkout = { title, notes, updateRoutine, shareHc ->
+                            viewModel.finishActiveWorkout(
+                                title = title,
+                                notes = notes,
+                                updateSourceRoutine = updateRoutine,
+                                shareToHealthConnect = shareHc
+                            ) { wasEditing ->
+                                navController.popBackStack()
+                                if (!wasEditing) {
+                                    navController.navigate(ROUTE_WORKOUT_SUMMARY)
+                                }
+                            }
+                        },
+                        onDiscardWorkout = {
+                            viewModel.discardActiveWorkout {
+                                navController.popBackStack()
+                            }
+                        }
+                    )
+                }
+
+                composable(ROUTE_WORKOUT_SUMMARY) {
+                    val wkId = lastCompletedWorkoutSummary?.workoutId
+                    WorkoutSummaryScreen(
+                        summary = lastCompletedWorkoutSummary,
+                        isSharedToHealthConnect = wkId != null && wkId in dashboardData.sharedToHealthConnectWorkoutIds,
+                        isSharingToHealthConnect = wkId != null && sharingHealthConnectKey == "workout_$wkId",
+                        onShareToHealthConnect = { workout -> viewModel.shareWorkoutToHealthConnect(workout) },
+                        onAskCoach = { workout ->
+                            viewModel.prepareWorkoutCoachPrompt(workout)
+                            viewModel.clearCompletedWorkoutSummary()
+                            navController.popBackStack()
+                            navigateToTab(MainTab.Coach)
+                        },
+                        onDone = {
+                            viewModel.clearCompletedWorkoutSummary()
+                            navController.popBackStack()
                         }
                     )
                 }

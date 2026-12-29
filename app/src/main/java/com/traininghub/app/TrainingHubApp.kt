@@ -15,6 +15,7 @@ import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.RoutineRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
+import com.traininghub.app.data.workout.ActiveWorkoutController
 
 class TrainingHubApp : Application() {
     lateinit var database: TrainingHubDatabase
@@ -38,6 +39,8 @@ class TrainingHubApp : Application() {
     lateinit var bleBikeClient: BleBikeClient
         private set
     lateinit var airBikeRecordingController: AirBikeRecordingController
+        private set
+    lateinit var activeWorkoutController: ActiveWorkoutController
         private set
     lateinit var healthConnectRepository: HealthConnectRepository
         private set
@@ -91,6 +94,14 @@ class TrainingHubApp : Application() {
             bikeClient = bleBikeClient,
             hrManager = bleConnectionManager
         ).also { it.recoverDanglingRides() }
+        activeWorkoutController = ActiveWorkoutController(
+            context = this,
+            dao = database.trainingDao(),
+            credentials = credentials,
+            hrRecorder = hrRecordingController,
+            airBikeRecorder = airBikeRecordingController,
+            routineRepository = routineRepository
+        ).also { it.recoverInProgressWorkout() }
         healthConnectRepository = HealthConnectRepository(
             context = this,
             dao = database.trainingDao(),

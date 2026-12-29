@@ -1039,14 +1039,26 @@ private data class Quadruple<A, B, C, D>(
 )
 
 /**
- * Scrubbable 1 Hz Lifting Heart Rate Curve + Time-in-Zone Breakdown for expanded workouts
- * and standalone BLE HR sessions.
+ * Scrubbable 1 Hz Lifting Heart Rate Curve + optional Exercise Timeline Overlay + Time-in-Zone Breakdown
+ * for expanded workouts, Post-Workout Summary, and standalone BLE HR sessions.
  */
 @Composable
 fun WorkoutHrZonesSection(
     detail: com.traininghub.app.domain.model.WorkoutHrDetail,
+    exerciseBands: List<com.traininghub.app.domain.model.WorkoutExerciseTimelineBand> = emptyList(),
     modifier: Modifier = Modifier
 ) {
+    val bandPalette = remember {
+        listOf(
+            ChartPalette.SeriesBlue,
+            ChartPalette.SeriesViolet,
+            ChartPalette.SeriesTeal,
+            ChartPalette.SeriesOrange,
+            ChartPalette.SeriesEmerald,
+            ChartPalette.SeriesGold
+        )
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1057,7 +1069,11 @@ fun WorkoutHrZonesSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Heart Rate Curve (1 Hz BLE)",
+                text = if (exerciseBands.isNotEmpty()) {
+                    "Heart Rate + Exercise Overlay (1 Hz BLE)"
+                } else {
+                    "Heart Rate Curve (1 Hz BLE)"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -1087,7 +1103,68 @@ fun WorkoutHrZonesSection(
             }
         }
 
-        WorkoutHrProfileChart(detail = detail)
+        WorkoutHrProfileChart(
+            detail = detail,
+            exerciseBands = exerciseBands,
+            bandPalette = bandPalette
+        )
+
+        // Per-exercise HR breakdown when exercise timeline bands are available
+        if (exerciseBands.isNotEmpty()) {
+            Text(
+                text = "Heart Rate by Exercise",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                exerciseBands.forEachIndexed { idx, band ->
+                    val bandColor = bandPalette[idx % bandPalette.size]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .background(bandColor.copy(alpha = 0.22f), RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = bandColor
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = band.exerciseTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${band.setMarkers.size} sets",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val hrLabel = when {
+                            band.avgHr != null && band.maxHr != null -> "Avg ${band.avgHr} / Pk ${band.maxHr}"
+                            band.avgHr != null -> "Avg ${band.avgHr} bpm"
+                            else -> "—"
+                        }
+                        Text(
+                            text = hrLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ChartPalette.SeriesRose
+                        )
+                    }
+                }
+            }
+        }
 
         // Stacked 5-zone proportion bar
         Text(
@@ -1191,7 +1268,16 @@ private fun HrMetricPill(
 @Composable
 fun WorkoutHrProfileChart(
     detail: com.traininghub.app.domain.model.WorkoutHrDetail,
-    chartHeight: Dp = 175.dp,
+    exerciseBands: List<com.traininghub.app.domain.model.WorkoutExerciseTimelineBand> = emptyList(),
+    bandPalette: List<Color> = listOf(
+        ChartPalette.SeriesBlue,
+        ChartPalette.SeriesViolet,
+        ChartPalette.SeriesTeal,
+        ChartPalette.SeriesOrange,
+        ChartPalette.SeriesEmerald,
+        ChartPalette.SeriesGold
+    ),
+    chartHeight: Dp = 195.dp,
     modifier: Modifier = Modifier
 ) {
     val points = detail.points
@@ -1202,6 +1288,7 @@ fun WorkoutHrProfileChart(
     }
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val surfaceColor = MaterialTheme.colorScheme.surface
 
     val maxT = max(1, points.last().tSec)
     val minHrRaw = points.minOf { it.bpm }
@@ -1214,6 +1301,15 @@ fun WorkoutHrProfileChart(
             val zone = com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
                 .hrZoneForBpm(pt.bpm, detail.maxHrConfigBpm)
             val zoneLabel = com.traininghub.app.domain.analytics.TrainingAnalyticsEngine.hrZoneLabel(zone)
+            val activeBand = exerciseBands.firstOrNull { pt.tSec in it.startSec..it.endSec }
+            val nearestMarker = activeBand?.setMarkers
+                ?.minByOrNull { abs(it.tSec - pt.tSec) }
+                ?.takeIf { abs(it.tSec - pt.tSec) <= 20 }
+            val exPart = activeBand?.let { b ->
+                val setStr = nearestMarker?.let { " (${it.setLabel})" }.orEmpty()
+                " · ${b.exerciseTitle}$setStr"
+            }.orEmpty()
+
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(8.dp),
@@ -1232,7 +1328,7 @@ fun WorkoutHrProfileChart(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "${Formatters.mmss(pt.tSec)} · ${pt.bpm} bpm · Z$zone $zoneLabel",
+                        text = "${Formatters.mmss(pt.tSec)} · ${pt.bpm} bpm · Z$zone $zoneLabel$exPart",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -1268,7 +1364,7 @@ fun WorkoutHrProfileChart(
         ) {
             val leftPad = 78f
             val rightPad = 18f
-            val topPad = 16f
+            val topPad = if (exerciseBands.isNotEmpty()) 30f else 16f
             val bottomPad = 46f
             val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
             val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
@@ -1281,6 +1377,41 @@ fun WorkoutHrProfileChart(
                 color = labelColor
                 textSize = 24f
                 isAntiAlias = true
+            }
+
+            // Shaded vertical exercise overlay bands behind the HR curve
+            if (exerciseBands.isNotEmpty()) {
+                val bandNumPaint = Paint().apply {
+                    textSize = 22f
+                    isAntiAlias = true
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.CENTER
+                }
+                exerciseBands.forEachIndexed { idx, band ->
+                    val bandColor = bandPalette[idx % bandPalette.size]
+                    val x1 = xOf(band.startSec)
+                    val x2 = xOf(band.endSec).coerceAtLeast(x1 + 6f)
+                    drawRoundRect(
+                        color = bandColor.copy(alpha = 0.13f),
+                        topLeft = Offset(x1, topPad),
+                        size = Size(x2 - x1, plotH),
+                        cornerRadius = CornerRadius(6f, 6f)
+                    )
+                    // Top cap bar & index number for each exercise block
+                    drawLine(
+                        color = bandColor.copy(alpha = 0.75f),
+                        start = Offset(x1, topPad),
+                        end = Offset(x2, topPad),
+                        strokeWidth = 4f
+                    )
+                    bandNumPaint.color = bandColor.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "${idx + 1}",
+                        (x1 + x2) / 2f,
+                        topPad - 7f,
+                        bandNumPaint
+                    )
+                }
             }
 
             // Horizontal gridlines
@@ -1342,6 +1473,17 @@ fun WorkoutHrProfileChart(
             } else {
                 val p = sampled.first()
                 drawCircle(ChartPalette.SeriesRose, 6f, Offset(xOf(p.tSec), yOf(p.bpm)))
+            }
+
+            // Set completion markers directly on the HR line
+            exerciseBands.forEachIndexed { idx, band ->
+                val markerColor = bandPalette[idx % bandPalette.size]
+                band.setMarkers.forEach { m ->
+                    val mx = xOf(m.tSec)
+                    val my = yOf(m.bpmAtSet ?: detail.avgHr)
+                    drawCircle(color = surfaceColor, radius = 6.5f, center = Offset(mx, my))
+                    drawCircle(color = markerColor, radius = 4.5f, center = Offset(mx, my))
+                }
             }
 
             // Highlight peak point
