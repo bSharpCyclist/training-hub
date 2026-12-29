@@ -48,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -128,7 +129,7 @@ fun DashboardScreen(
     onStartRoutineWorkout: (RoutineEntity) -> Unit = {},
     onOpenActiveWorkout: () -> Unit = {},
     onEditWorkout: (String) -> Unit = {},
-    onDeleteWorkout: (String) -> Unit = {},
+    onDeleteWorkout: (workoutId: String, deleteLinkedHr: Boolean, linkedHrSessionId: String?) -> Unit = { _, _, _ -> },
     onRideClick: (String) -> Unit,
     onAskCoachWorkout: (WorkoutLogRow) -> Unit,
     onShareWorkoutToHealthConnect: (WorkoutLogRow) -> Unit = {},
@@ -164,7 +165,7 @@ fun DashboardScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TrainingHubTopBar(
             title = "Training Dashboard",
-            subtitle = if (isSyncing) "Syncing Hevy, Strava & Health..." else Formatters.syncTimestamp(lastSyncEpochMs),
+            subtitle = if (isSyncing) "Syncing data & Google Health..." else Formatters.syncTimestamp(lastSyncEpochMs),
             actions = {
                 if (isSyncing) {
                     CircularProgressIndicator(
@@ -312,17 +313,17 @@ fun DashboardScreen(
                 )
             }
 
-            // 4b. Unmatched Standalone BLE HR Recordings (ready to auto-attach on next Hevy sync)
+            // 4b. Standalone BLE HR Recordings (unlinked to a workout)
             if (data.unmatchedHrSessions.isNotEmpty()) {
                 item {
                     Column {
                         Text(
-                            text = "Recorded BLE HR sessions",
+                            text = "Standalone BLE HR recordings",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Recorded directly from your HR strap. Tap Sync after finishing in Hevy to auto-attach by overlapping workout time.",
+                            text = "1 Hz heart rate sessions not linked to a logged workout. Expand to view zones or share to Google Health.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -459,17 +460,41 @@ fun DashboardScreen(
     }
 
     deletingWorkout?.let { target ->
+        val linkedHr = target.hrDetail
+        var alsoDeleteHr by remember(target.workoutId) { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = { deletingWorkout = null },
             title = { Text("Delete Workout?") },
             text = {
-                Text("Delete \"${target.title}\" (${Formatters.dayWithDow(target.startEpochMs)}) from Training Hub? Any recorded BLE HR session will remain preserved.")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Delete \"${target.title}\" (${Formatters.dayWithDow(target.startEpochMs)}) from Training Hub?"
+                    )
+                    if (linkedHr != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoDeleteHr = !alsoDeleteHr }
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteHr,
+                                onCheckedChange = { alsoDeleteHr = it }
+                            )
+                            Text(
+                                text = "Also delete linked BLE HR recording (${linkedHr.avgHr} avg bpm)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
-                        onDeleteWorkout(target.workoutId)
+                        onDeleteWorkout(target.workoutId, alsoDeleteHr, linkedHr?.sessionId)
                         deletingWorkout = null
                     }
                 ) { Text("Delete") }
@@ -490,13 +515,13 @@ private fun SetupOnboardingCard(onOpenSettings: () -> Unit) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "Connect Your Accounts",
+                text = "Welcome to Training Hub",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Add your Hevy Pro API key, personal Strava API credentials, and Gemini API key in Settings. All keys stay encrypted locally on your phone.",
+                text = "Start logging strength workouts right away, or pair your Garmin HR strap, REP Strive Air Bike, Google Health, and Gemini AI Coach in Settings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -549,13 +574,13 @@ private fun SummaryLedeAndKpis(data: DashboardData) {
             KpiCard(
                 label = "Lifting · 28d",
                 value = Formatters.commaInt(k.workouts28d),
-                sub = "From Hevy",
+                sub = "Strength sessions",
                 modifier = Modifier.weight(1f)
             )
             KpiCard(
                 label = "Air-bike · 28d",
                 value = Formatters.commaInt(k.rides28d),
-                sub = "From Strava",
+                sub = "Air-bike rides",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1141,9 +1166,9 @@ private fun LiveHrRecorderCard(
 
                 Spacer(Modifier.height(8.dp))
                 val statsLine = if (recordingState.avgBpm != null) {
-                    "Avg ${recordingState.avgBpm} · Max ${recordingState.maxBpm ?: "—"} bpm · ${recordingState.sampleCount} samples · Safe to switch to Hevy or lock screen"
+                    "Avg ${recordingState.avgBpm} · Max ${recordingState.maxBpm ?: "—"} bpm · ${recordingState.sampleCount} samples · Safe to switch apps or lock screen"
                 } else {
-                    "Waiting for 1 Hz HR signal · Safe to switch to Hevy or lock screen"
+                    "Waiting for 1 Hz HR signal · Safe to switch apps or lock screen"
                 }
                 Text(
                     text = statsLine,
@@ -1272,7 +1297,7 @@ private fun UnmatchedHrSessionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "$durMin min · ${detail.sampleCount} samples · Awaiting Hevy sync",
+                        text = "$durMin min · ${detail.sampleCount} samples · Standalone HR recording",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

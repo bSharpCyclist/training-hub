@@ -18,6 +18,26 @@ import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.util.UUID
 
+data class SaveExerciseResult(
+    val template: ExerciseTemplateEntity,
+    val updatedSetsVolumeCount: Int = 0,
+    val renamedSetsCount: Int = 0,
+    val updatedRoutinesCount: Int = 0
+)
+
+data class MergeExerciseResult(
+    val targetTemplate: ExerciseTemplateEntity,
+    val sourceTitle: String,
+    val migratedSetsCount: Int,
+    val updatedRoutinesCount: Int
+)
+
+data class CleanTonalTitlesResult(
+    val renamedExercisesCount: Int,
+    val updatedSetsCount: Int,
+    val updatedRoutinesCount: Int
+)
+
 /**
  * Local-first Exercise Library & Bodyweight repository.
  *
@@ -99,7 +119,7 @@ class ExerciseLibraryRepository(
         defaultRestSeconds: Int,
         notes: String?,
         applyToPastSets: Boolean = false
-    ): Result<Pair<ExerciseTemplateEntity, Int>> = withContext(Dispatchers.IO) {
+    ): Result<SaveExerciseResult> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTitle = title.trim()
             require(cleanTitle.isNotBlank()) { "Exercise name cannot be empty." }
@@ -130,18 +150,154 @@ class ExerciseLibraryRepository(
                 source = existing?.source ?: ExerciseSource.LOCAL
             )
             dao.upsertExerciseTemplate(entity)
+
+            var renamedSetsCount = 0
+            var updatedRoutinesCount = 0
+            if (existing != null && existing.title != cleanTitle) {
+                renamedSetsCount = dao.renameExerciseInWorkoutSets(
+                    templateId = entity.id,
+                    oldTitle = existing.title,
+                    newTitle = cleanTitle
+                )
+                updatedRoutinesCount = rewriteRoutinesForExerciseChange(
+                    matchTemplateId = entity.id,
+                    matchOldTitle = existing.title,
+                    newTemplateId = entity.id,
+                    newTitle = cleanTitle
+                )
+            }
+
             val updatedSetsCount = if (applyToPastSets) {
                 dao.updateSetVolumeRuleForExercise(
                     templateId = entity.id,
-                    exerciseTitle = existing?.title ?: entity.title,
+                    exerciseTitle = cleanTitle,
                     loadBasis = entity.loadBasis,
                     bodyweightFactor = entity.bodyweightFactor
                 )
             } else {
                 0
             }
-            entity to updatedSetsCount
+            SaveExerciseResult(
+                template = entity,
+                updatedSetsVolumeCount = updatedSetsCount,
+                renamedSetsCount = renamedSetsCount,
+                updatedRoutinesCount = updatedRoutinesCount
+            )
         }
+    }
+
+    /**
+     * Merges [sourceId] into [targetId], migrating 100% of past workout sets (without altering
+     * historical set volume rules) and updating all routines to point to [targetId], then removes
+     * the redundant [sourceId] template.
+     */
+    suspend fun mergeExercises(
+        sourceId: String,
+        targetId: String
+    ): Result<MergeExerciseResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourceId != targetId) { "Choose a different exercise to merge into." }
+            val source = dao.getExerciseTemplateById(sourceId) ?: error("Source exercise not found.")
+            var target = dao.getExerciseTemplateById(targetId) ?: error("Target exercise not found.")
+
+            val migratedSets = dao.reassignWorkoutSetsToTemplate(
+                fromTemplateId = source.id,
+                fromTitle = source.title,
+                toTemplateId = target.id,
+                toTitle = target.title
+            )
+            val updatedRoutines = rewriteRoutinesForExerciseChange(
+                matchTemplateId = source.id,
+                matchOldTitle = source.title,
+                newTemplateId = target.id,
+                newTitle = target.title
+            )
+
+            // Preserve setup notes from source if target didn't have any
+            if (target.notes.isNullOrBlank() && !source.notes.isNullOrBlank()) {
+                target = target.copy(notes = source.notes)
+                dao.upsertExerciseTemplate(target)
+            }
+
+            // Unarchive target if it was archived so the merged history stays visible
+            if (target.isArchived) {
+                target = target.copy(isArchived = false)
+                dao.upsertExerciseTemplate(target)
+            }
+
+            dao.deleteExerciseTemplate(source.id)
+
+            MergeExerciseResult(
+                targetTemplate = target,
+                sourceTitle = source.title,
+                migratedSetsCount = migratedSets,
+                updatedRoutinesCount = updatedRoutines
+            )
+        }
+    }
+
+    /**
+     * Cleans legacy "- Tonal" / "(Tonal)" markers from all active Tonal exercises and cascades
+     * the cleaned titles across past workout sets and saved routines.
+     */
+    suspend fun cleanLegacyTonalTitles(): Result<CleanTonalTitlesResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val candidates = dao.getAllExerciseTemplates()
+                .filter { ExerciseCatalogClassifier.hasLegacyTonalSuffix(it) }
+            if (candidates.isEmpty()) {
+                return@runCatching CleanTonalTitlesResult(0, 0, 0)
+            }
+
+            var renamedCount = 0
+            var totalSets = 0
+            var totalRoutines = 0
+            for (tpl in candidates) {
+                val cleanTitle = ExerciseCatalogClassifier.cleanLegacyTonalTitle(tpl.title)
+                if (cleanTitle == tpl.title.trim()) continue
+                dao.upsertExerciseTemplate(tpl.copy(title = cleanTitle))
+                totalSets += dao.renameExerciseInWorkoutSets(
+                    templateId = tpl.id,
+                    oldTitle = tpl.title,
+                    newTitle = cleanTitle
+                )
+                totalRoutines += rewriteRoutinesForExerciseChange(
+                    matchTemplateId = tpl.id,
+                    matchOldTitle = tpl.title,
+                    newTemplateId = tpl.id,
+                    newTitle = cleanTitle
+                )
+                renamedCount++
+            }
+            CleanTonalTitlesResult(
+                renamedExercisesCount = renamedCount,
+                updatedSetsCount = totalSets,
+                updatedRoutinesCount = totalRoutines
+            )
+        }
+    }
+
+    private suspend fun rewriteRoutinesForExerciseChange(
+        matchTemplateId: String,
+        matchOldTitle: String?,
+        newTemplateId: String,
+        newTitle: String
+    ): Int {
+        val routines = dao.getAllRoutines()
+        var updatedCount = 0
+        for (routine in routines) {
+            val (newJson, changed) = ExerciseCatalogClassifier.rewriteRoutineExercisesJson(
+                exercisesJson = routine.exercisesJson,
+                matchTemplateId = matchTemplateId,
+                matchOldTitle = matchOldTitle,
+                newTemplateId = newTemplateId,
+                newTitle = newTitle
+            )
+            if (changed) {
+                dao.upsertRoutine(routine.copy(exercisesJson = newJson))
+                updatedCount++
+            }
+        }
+        return updatedCount
     }
 
     suspend fun recalculatePastSetsForExercise(templateId: String): Result<Int> = withContext(Dispatchers.IO) {

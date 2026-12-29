@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Inventory2
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.traininghub.app.data.local.ExerciseTemplateEntity
+import com.traininghub.app.data.repository.ExerciseCatalogClassifier
 import com.traininghub.app.domain.model.ExerciseEquipment
 import com.traininghub.app.domain.model.ExercisePrSummary
 import com.traininghub.app.domain.model.ExerciseSource
@@ -92,6 +94,7 @@ fun ExerciseLibraryScreen(
     statusMessage: String?,
     onBack: () -> Unit,
     onSelectExercise: (String) -> Unit,
+    onCleanLegacyTonalTitles: () -> Unit = {},
     onSaveExercise: (
         existingId: String?,
         title: String,
@@ -113,10 +116,14 @@ fun ExerciseLibraryScreen(
     var muscleMenuExpanded by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showCleanTonalDialog by remember { mutableStateOf(false) }
 
     val activeCount = remember(templates) { templates.count { !it.isArchived } }
     val tonalCount = remember(templates) {
         templates.count { !it.isArchived && it.equipmentEnum() == ExerciseEquipment.TONAL }
+    }
+    val legacyTonalTemplates = remember(templates) {
+        templates.filter { ExerciseCatalogClassifier.hasLegacyTonalSuffix(it) }
     }
 
     val filtered = remember(templates, prSummaries, query, selectedFilter, selectedMuscle, showArchived) {
@@ -168,6 +175,15 @@ fun ExerciseLibraryScreen(
                     }
                 },
                 actions = {
+                    if (legacyTonalTemplates.isNotEmpty()) {
+                        IconButton(onClick = { showCleanTonalDialog = true }) {
+                            Icon(
+                                Icons.Default.CleaningServices,
+                                contentDescription = "Clean legacy Tonal titles",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     IconButton(onClick = { showArchived = !showArchived }) {
                         Icon(
                             Icons.Default.Inventory2,
@@ -288,6 +304,37 @@ fun ExerciseLibraryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                if (legacyTonalTemplates.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showCleanTonalDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.CleaningServices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${legacyTonalTemplates.size} Tonal exercises still have \"- Tonal\" in the name. Tap to clean titles everywhere.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider()
@@ -328,6 +375,59 @@ fun ExerciseLibraryScreen(
                 item { Spacer(Modifier.height(72.dp)) }
             }
         }
+    }
+
+    if (showCleanTonalDialog) {
+        AlertDialog(
+            onDismissRequest = { showCleanTonalDialog = false },
+            title = { Text("Clean Legacy Tonal Titles?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Removes redundant \"- Tonal\" / \"(Tonal)\" text from ${legacyTonalTemplates.size} Tonal exercises (your Tonal equipment badge remains). Updates past workout logs and saved routines automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            legacyTonalTemplates.take(6).forEach { tpl ->
+                                Text(
+                                    text = "${tpl.title}  →  ${ExerciseCatalogClassifier.cleanLegacyTonalTitle(tpl.title)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (legacyTonalTemplates.size > 6) {
+                                Text(
+                                    text = "+ ${legacyTonalTemplates.size - 6} more…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCleanTonalDialog = false
+                        onCleanLegacyTonalTitles()
+                    }
+                ) { Text("Clean Titles") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanTonalDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showCreateDialog) {

@@ -2,8 +2,10 @@ package com.traininghub.app.ui.workout
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -45,10 +48,10 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -123,6 +126,20 @@ fun ActiveWorkoutScreen(
     onToggleHrRecording: () -> Unit,
     onAddExercise: (ExerciseTemplateEntity) -> Unit,
     onSwapExercise: (Int, ExerciseTemplateEntity) -> Unit,
+    onSaveExerciseSettings: (
+        existingId: String,
+        title: String,
+        equipment: ExerciseEquipment,
+        tonalAttachment: TonalAttachment?,
+        variantTag: String?,
+        primaryMuscle: MuscleGroup,
+        loadBasis: LoadBasis,
+        bodyweightFactor: Double,
+        implementWeightLb: Double?,
+        defaultRestSeconds: Int,
+        notes: String?,
+        applyToPastSets: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onCreateLocalExercise: (
         title: String,
         equipment: ExerciseEquipment,
@@ -146,6 +163,9 @@ fun ActiveWorkoutScreen(
     var createExerciseTargetIndex by remember { mutableStateOf<Int?>(null) }
     var rpePickerTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var restEditorExerciseIndex by remember { mutableStateOf<Int?>(null) }
+    var editingExerciseTemplate by remember { mutableStateOf<ExerciseTemplateEntity?>(null) }
+
+    val templateById = remember(templates) { templates.associateBy { it.id } }
 
     val sortedActiveTemplates = remember(templates, prSummaries) {
         templates
@@ -376,10 +396,12 @@ fun ActiveWorkoutScreen(
                             }
                         } else emptyList()
 
-                        if (isContinuedFromPrev && ex.supersetId != null) {
-                            ActiveSupersetConnector(supersetId = ex.supersetId)
+                        val curSs = ex.supersetId
+                        if (isContinuedFromPrev && curSs != null) {
+                            ActiveSupersetConnector(supersetId = curSs)
                         }
 
+                        val matchedTemplate = templateById[ex.exerciseTemplateId]
                         ActiveExerciseCard(
                             index = exIdx,
                             total = state.exercises.size,
@@ -388,7 +410,11 @@ fun ActiveWorkoutScreen(
                             pairedTitles = pairedTitles,
                             isContinuedFromPrev = isContinuedFromPrev,
                             isLinkedToNext = isLinkedToNext,
+                            hasExerciseTemplate = matchedTemplate != null,
                             onFocus = { onDispatch(WorkoutCommand.FocusExercise(exIdx)) },
+                            onOpenExerciseSettings = {
+                                matchedTemplate?.let { editingExerciseTemplate = it }
+                            },
                             onUpdateSetValues = { sIdx, w, reps, rpe, dur, side ->
                                 onDispatch(
                                     WorkoutCommand.UpdateSetValues(
@@ -836,6 +862,20 @@ fun ActiveWorkoutScreen(
             }
         )
     }
+
+    // Long-press / Menu Exercise Settings Dialog (updates template + active workout live)
+    editingExerciseTemplate?.let { tpl ->
+        ExerciseEditorDialog(
+            initial = tpl,
+            onDismiss = { editingExerciseTemplate = null },
+            onSave = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
+                onSaveExerciseSettings(
+                    tpl.id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast
+                )
+                editingExerciseTemplate = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -980,6 +1020,7 @@ private fun ActiveSupersetConnector(supersetId: Int) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActiveExerciseCard(
     index: Int,
@@ -989,7 +1030,9 @@ private fun ActiveExerciseCard(
     pairedTitles: List<String>,
     isContinuedFromPrev: Boolean,
     isLinkedToNext: Boolean,
+    hasExerciseTemplate: Boolean,
     onFocus: () -> Unit,
+    onOpenExerciseSettings: () -> Unit,
     onUpdateSetValues: (Int, Double?, Int?, Double?, Int?, String?) -> Unit,
     onCopyPrevious: (Int) -> Unit,
     onUpdateSetType: (Int, String) -> Unit,
@@ -1040,7 +1083,10 @@ private fun ActiveExerciseCard(
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onFocus)
+            .combinedClickable(
+                onClick = onFocus,
+                onLongClick = if (hasExerciseTemplate) onOpenExerciseSettings else null
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1087,12 +1133,19 @@ private fun ActiveExerciseCard(
                     }
                 }
 
-                // Title + equipment + overflow menu
+                // Title + equipment + overflow menu (long-press anywhere on header opens Exercise Settings)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .combinedClickable(
+                                onClick = onFocus,
+                                onLongClick = if (hasExerciseTemplate) onOpenExerciseSettings else null
+                            )
+                    ) {
                         Text(
                             text = "${index + 1}. ${exercise.title}",
                             style = MaterialTheme.typography.titleSmall,
@@ -1152,6 +1205,16 @@ private fun ActiveExerciseCard(
                                     )
                                 }
                             } else {
+                                if (hasExerciseTemplate) {
+                                    DropdownMenuItem(
+                                        text = { Text("Exercise Settings") },
+                                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenExerciseSettings()
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Swap Exercise") },
                                     leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
@@ -1175,7 +1238,7 @@ private fun ActiveExerciseCard(
                                 )
                                 DropdownMenuItem(
                                     text = { Text(if (showSessionNoteField) "Hide Session Note" else "Add Workout Note") },
-                                    leadingIcon = { Icon(Icons.Default.Notes, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null) },
                                     onClick = {
                                         showSessionNoteField = !showSessionNoteField
                                         menuExpanded = false
@@ -1310,7 +1373,7 @@ private fun ActiveExerciseCard(
                             onClick = { showSessionNoteField = true },
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) {
-                            Icon(Icons.Default.Notes, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Add Note")
                         }

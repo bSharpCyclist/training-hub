@@ -1,5 +1,6 @@
 package com.traininghub.app.ui.exercises
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,11 +21,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,7 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.repository.ExerciseCatalogClassifier
 import com.traininghub.app.domain.model.ExerciseDetailData
 import com.traininghub.app.domain.model.ExerciseEquipment
@@ -71,6 +77,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ExerciseDetailScreen(
     detail: ExerciseDetailData?,
+    allTemplates: List<ExerciseTemplateEntity> = emptyList(),
     statusMessage: String? = null,
     onBack: () -> Unit,
     onSaveExercise: (
@@ -95,6 +102,7 @@ fun ExerciseDetailScreen(
         newVariantTag: String?,
         newTitle: String?
     ) -> Unit,
+    onMergeInto: (sourceId: String, targetId: String) -> Unit = { _, _ -> },
     onToggleArchive: (id: String, archived: Boolean) -> Unit
 ) {
     if (detail == null) {
@@ -132,6 +140,8 @@ fun ExerciseDetailScreen(
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showCloneDialog by remember { mutableStateOf(false) }
+    var showMergePicker by remember { mutableStateOf(false) }
+    var pendingMergeTarget by remember { mutableStateOf<ExerciseTemplateEntity?>(null) }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -266,6 +276,17 @@ fun ExerciseDetailScreen(
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Clone to Tonal / Another Equipment")
+                        }
+
+                        if (allTemplates.any { it.id != tpl.id }) {
+                            OutlinedButton(
+                                onClick = { showMergePicker = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Merge Into Another Exercise")
+                            }
                         }
                     }
                 }
@@ -425,6 +446,131 @@ fun ExerciseDetailScreen(
             onClone = { newEq, att, variant, newTitle ->
                 onCloneToEquipment(tpl.id, newEq, att, variant, newTitle)
                 showCloneDialog = false
+            }
+        )
+    }
+
+    if (showMergePicker) {
+        var mergeQuery by remember { mutableStateOf("") }
+        val candidates = remember(allTemplates, tpl.id, mergeQuery) {
+            val q = mergeQuery.trim().lowercase()
+            allTemplates
+                .asSequence()
+                .filter { it.id != tpl.id && !it.isArchived }
+                .filter { cand ->
+                    q.isBlank() ||
+                        cand.title.lowercase().contains(q) ||
+                        cand.equipmentBadgeLabel().lowercase().contains(q) ||
+                        (cand.variantTag?.lowercase()?.contains(q) == true)
+                }
+                .sortedWith(
+                    compareByDescending<ExerciseTemplateEntity> { it.primaryMuscleGroup == tpl.primaryMuscleGroup }
+                        .thenByDescending { it.equipment == tpl.equipment }
+                        .thenBy { it.title.lowercase() }
+                )
+                .take(50)
+                .toList()
+        }
+
+        AlertDialog(
+            onDismissRequest = { showMergePicker = false },
+            title = { Text("Merge \"${tpl.title}\" Into...") },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Pick the exercise you want to keep. All past sets, PRs, and routines from \"${tpl.title}\" will move into it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = mergeQuery,
+                        onValueChange = { mergeQuery = it },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        placeholder = { Text("Search target exercise...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                        items(candidates, key = { it.id }) { cand ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showMergePicker = false
+                                        pendingMergeTarget = cand
+                                    }
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = cand.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    EquipmentPill(
+                                        label = cand.equipmentBadgeLabel(),
+                                        color = equipmentBadgeColor(cand.equipmentEnum())
+                                    )
+                                }
+                                val variantStr = cand.variantTag?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                Text(
+                                    text = "${cand.muscleEnum().displayLabel}$variantStr · ${cand.loadBasisEnum().inputHint}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showMergePicker = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingMergeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingMergeTarget = null },
+            title = { Text("Confirm Exercise Merge") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Merge \"${tpl.title}\" (${tpl.equipmentBadgeLabel()}) into \"${target.title}\" (${target.equipmentBadgeLabel()})?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "• All ${detail.sessions.size} past workout session(s) and PRs will move to \"${target.title}\" (preserving historical set volumes).\n" +
+                            "• Saved routines using \"${tpl.title}\" will automatically update.\n" +
+                            "• \"${tpl.title}\" will be removed as a duplicate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetId = target.id
+                        pendingMergeTarget = null
+                        onMergeInto(tpl.id, targetId)
+                    }
+                ) { Text("Merge Exercises") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMergeTarget = null }) { Text("Cancel") }
             }
         )
     }

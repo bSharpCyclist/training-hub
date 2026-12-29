@@ -498,7 +498,9 @@ private fun TrainingHubRoot(
                         onEditWorkout = { workoutId ->
                             viewModel.editCompletedWorkout(workoutId) { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
                         },
-                        onDeleteWorkout = { workoutId -> viewModel.deleteCompletedWorkout(workoutId) },
+                        onDeleteWorkout = { workoutId, deleteLinkedHr, linkedHrId ->
+                            viewModel.deleteCompletedWorkout(workoutId, deleteLinkedHr, linkedHrId)
+                        },
                         onRideClick = { rideId ->
                             viewModel.openRideDetail(rideId)
                             navController.navigate(ROUTE_RIDE_DETAIL)
@@ -684,6 +686,22 @@ private fun TrainingHubRoot(
                         onToggleHrRecording = { viewModel.toggleWorkoutHrRecording() },
                         onAddExercise = { tpl -> viewModel.addExerciseToActiveWorkout(tpl) },
                         onSwapExercise = { idx, tpl -> viewModel.swapExerciseInActiveWorkout(idx, tpl) },
+                        onSaveExerciseSettings = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
+                            viewModel.saveExercise(
+                                existingId = id,
+                                title = title,
+                                equipment = eq,
+                                tonalAttachment = att,
+                                variantTag = variant,
+                                primaryMuscle = muscle,
+                                loadBasis = basis,
+                                bodyweightFactor = bwFactor,
+                                implementWeightLb = barLb,
+                                defaultRestSeconds = restSec,
+                                notes = notes,
+                                applyToPastSets = applyToPast
+                            )
+                        },
                         onCreateLocalExercise = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, onCreated ->
                             viewModel.createLocalExerciseForRoutine(
                                 title = title,
@@ -750,6 +768,7 @@ private fun TrainingHubRoot(
                             viewModel.openExerciseDetail(exId)
                             navController.navigate(ROUTE_EXERCISE_DETAIL)
                         },
+                        onCleanLegacyTonalTitles = { viewModel.cleanLegacyTonalTitles() },
                         onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
                             viewModel.saveExercise(
                                 existingId = id,
@@ -772,6 +791,7 @@ private fun TrainingHubRoot(
                 composable(ROUTE_EXERCISE_DETAIL) {
                     ExerciseDetailScreen(
                         detail = activeExerciseDetail,
+                        allTemplates = templates,
                         statusMessage = exerciseStatusBanner,
                         onBack = { navController.popBackStack() },
                         onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
@@ -803,6 +823,9 @@ private fun TrainingHubRoot(
                             ) { _ ->
                                 // activeExerciseDetail automatically updates to the newly created clone
                             }
+                        },
+                        onMergeInto = { sourceId, targetId ->
+                            viewModel.mergeExercises(sourceId, targetId)
                         },
                         onToggleArchive = { id, archived ->
                             viewModel.setExerciseArchived(id, archived)
@@ -863,6 +886,7 @@ private fun TrainingHubRoot(
                         backupUiState = backupUiState,
                         onSaveHevyKey = { viewModel.saveHevyKey(it) },
                         onTestHevy = { viewModel.testHevyKey(it) },
+                        onDisconnectHevy = { viewModel.disconnectHevy() },
                         onSaveStravaCredentials = { id, sec -> viewModel.saveStravaCredentials(id, sec) },
                         onConnectStrava = { id, sec ->
                             viewModel.saveStravaCredentials(id, sec)

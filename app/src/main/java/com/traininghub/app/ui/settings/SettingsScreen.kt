@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Link
@@ -146,6 +149,7 @@ fun SettingsScreen(
     backupUiState: BackupUiState = BackupUiState(),
     onSaveHevyKey: (String) -> Unit,
     onTestHevy: (String) -> Unit,
+    onDisconnectHevy: () -> Unit = {},
     onSaveStravaCredentials: (clientId: String, clientSecret: String) -> Unit,
     onConnectStrava: (clientId: String, clientSecret: String) -> Unit,
     onDisconnectStrava: () -> Unit,
@@ -202,6 +206,8 @@ fun SettingsScreen(
     var showDevicePicker by remember { mutableStateOf(false) }
     var showBikePicker by remember { mutableStateOf(false) }
     var pendingBleAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showLegacyCloudSync by remember { mutableStateOf(false) }
+    var showDisconnectHevyConfirm by remember { mutableStateOf(false) }
 
     // Backup & Restore dialog/SAF state
     var showExportDialog by remember { mutableStateOf(false) }
@@ -284,238 +290,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 1. Hevy Pro API
-            item {
-                SectionCard {
-                    Text("1. Hevy Pro API", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Get your key at hevy.com/settings?developer (or Hevy app → Settings → Developer). One key covers workouts, bodyweight, routines, and custom exercises.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = hevyKey,
-                        onValueChange = { hevyKey = it },
-                        label = { Text("Hevy Pro API Key") },
-                        singleLine = true,
-                        visualTransformation = if (showHevyKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showHevyKey = !showHevyKey }) {
-                                Icon(
-                                    if (showHevyKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = "Toggle visibility"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onSaveHevyKey(hevyKey) }) {
-                            Text("Save Key")
-                        }
-                        OutlinedButton(onClick = { onTestHevy(hevyKey) }) {
-                            Text("Test Connection")
-                        }
-                    }
-                }
-            }
-
-            // 2. Strava API (Personal App)
-            item {
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("2. Strava Personal API", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        if (state.isStravaConnected) {
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = "Connected",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Create a free personal app at strava.com/settings/api and set Authorization Callback Domain to: ${TrainingConfig.STRAVA_CALLBACK_DOMAIN}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (state.isStravaConnected) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Connected${state.stravaAthleteName.takeIf { it.isNotBlank() }?.let { " as $it" }.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = stravaId,
-                        onValueChange = { stravaId = it },
-                        label = { Text("Strava Client ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = stravaSecret,
-                        onValueChange = { stravaSecret = it },
-                        label = { Text("Strava Client Secret") },
-                        singleLine = true,
-                        visualTransformation = if (showStravaSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showStravaSecret = !showStravaSecret }) {
-                                Icon(
-                                    if (showStravaSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = "Toggle visibility"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onSaveStravaCredentials(stravaId, stravaSecret)
-                                onConnectStrava(stravaId, stravaSecret)
-                            },
-                            enabled = stravaId.isNotBlank() && stravaSecret.isNotBlank()
-                        ) {
-                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (state.isStravaConnected) "Reconnect Strava" else "Connect Strava")
-                        }
-                        if (state.isStravaConnected) {
-                            OutlinedButton(onClick = onDisconnectStrava) {
-                                Text("Disconnect")
-                            }
-                        }
-                    }
-
-                    if (state.bikes.isNotEmpty() || state.selectedBikeGearId.isNotBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(10.dp))
-                        Text("Air-Bike Gear Filter", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Box {
-                            OutlinedButton(onClick = { bikeMenuOpen = true }) {
-                                Text(
-                                    if (state.selectedBikeGearId.isBlank()) "All indoor rides with cadence"
-                                    else "${state.selectedBikeGearName} (${state.selectedBikeGearId})"
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = bikeMenuOpen,
-                                onDismissRequest = { bikeMenuOpen = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("All rides with cadence (no gear filter)") },
-                                    onClick = {
-                                        onSelectBike("", "All rides")
-                                        bikeMenuOpen = false
-                                    }
-                                )
-                                state.bikes.forEach { b ->
-                                    DropdownMenuItem(
-                                        text = { Text("${b.name} (${b.id})") },
-                                        onClick = {
-                                            onSelectBike(b.id, b.name)
-                                            bikeMenuOpen = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Gemini Coach
-            item {
-                SectionCard {
-                    Text("3. Gemini AI Coach", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Use your Gemini API key from Google AI Studio. Models can be refreshed live so the app stays current.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = geminiKey,
-                        onValueChange = { geminiKey = it },
-                        label = { Text("Gemini API Key") },
-                        singleLine = true,
-                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
-                                Icon(
-                                    if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = "Toggle visibility"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            OutlinedTextField(
-                                value = geminiModel,
-                                onValueChange = { geminiModel = it },
-                                label = { Text("Gemini Model ID") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            DropdownMenu(
-                                expanded = modelMenuOpen,
-                                onDismissRequest = { modelMenuOpen = false }
-                            ) {
-                                state.availableModels.forEach { m ->
-                                    DropdownMenuItem(
-                                        text = { Text(m) },
-                                        onClick = {
-                                            geminiModel = m
-                                            modelMenuOpen = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        TextButton(onClick = { modelMenuOpen = true }) {
-                            Text("Pick")
-                        }
-                        IconButton(onClick = { onRefreshGeminiModels(geminiKey) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Fetch live Gemini models")
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = athleteNotes,
-                        onValueChange = { athleteNotes = it },
-                        label = { Text("Athlete & Equipment Notes (sent to Gemini)") },
-                        minLines = 4,
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(onClick = { onSaveGeminiSettings(geminiKey, geminiModel, athleteNotes) }) {
-                        Text("Save Gemini Settings")
-                    }
-                }
-            }
-
-            // 4. Bluetooth Heart Rate Strap (BLE 0x180D)
+            // 1. Bluetooth Heart Rate Strap (BLE 0x180D)
             item {
                 val hasSavedStrap = state.savedHrDeviceAddress.isNotBlank()
                 val isConnected = bleHrStatus.connectionState is BleConnectionState.Connected
@@ -534,7 +309,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "4. Garmin / BLE Heart Rate Strap",
+                            text = "1. Garmin / BLE Heart Rate Strap",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -549,7 +324,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Pair any standard BLE heart rate strap (Garmin HRM-Dual, HRM-Pro, HRM-Pro Plus, HRM 200/600) broadcasting GATT 0x180D. Works concurrently alongside Hevy.",
+                        text = "Pair any standard BLE heart rate strap (Garmin HRM-Dual, HRM-Pro, HRM-Pro Plus, HRM 200/600) broadcasting GATT 0x180D. Auto-links to live Training Hub workouts for HR + Exercise timeline overlays.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -892,7 +667,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "5. REP Strive Air Bike (FTMS)",
+                            text = "2. REP Strive Air Bike (FTMS)",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -1214,7 +989,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "6. Google Health / Health Connect",
+                            text = "3. Google Health / Health Connect",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -1347,12 +1122,12 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Auto-share standalone BLE HR recordings",
+                                        text = "Auto-share workouts & BLE HR to Google Health",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Keep off while Hevy also syncs workouts to avoid duplicates. You can always share any workout or ride with one tap on the Dashboard.",
+                                        text = "Pre-checks Google Health sharing when finishing a workout and auto-shares standalone BLE HR recordings. You can also share any workout or ride with one tap on the Dashboard.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1375,55 +1150,86 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. Sync & Local Cache
+            // 4. Gemini AI Coach
             item {
                 SectionCard {
-                    Text("7. Local Sync & Cache", style = MaterialTheme.typography.titleMedium)
+                    Text("4. Gemini AI Coach", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Last sync: ${Formatters.syncTimestamp(state.lastSyncEpochMs)}",
+                        text = "Use your Gemini API key from Google AI Studio for built-in coaching and routine proposals. Models can be refreshed live so the app stays current.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (state.lastSyncSummary.isNotBlank()) {
-                        Text(
-                            text = state.lastSyncSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = geminiKey,
+                        onValueChange = { geminiKey = it },
+                        label = { Text("Gemini API Key") },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Icon(
+                                    if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle visibility"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedTextField(
+                                value = geminiModel,
+                                onValueChange = { geminiModel = it },
+                                label = { Text("Gemini Model ID") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            DropdownMenu(
+                                expanded = modelMenuOpen,
+                                onDismissRequest = { modelMenuOpen = false }
+                            ) {
+                                state.availableModels.forEach { m ->
+                                    DropdownMenuItem(
+                                        text = { Text(m) },
+                                        onClick = {
+                                            geminiModel = m
+                                            modelMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = { modelMenuOpen = true }) {
+                            Text("Pick")
+                        }
+                        IconButton(onClick = { onRefreshGeminiModels(geminiKey) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Fetch live Gemini models")
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Cached locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} Strava rides (${state.cachedStreamCount} streams) · ${state.cachedLocalRideCount} BLE rides · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR recordings · ${state.cachedHealthConnectDays} HC days",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = athleteNotes,
+                        onValueChange = { athleteNotes = it },
+                        label = { Text("Athlete & Equipment Notes (sent to Gemini)") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onSyncNow(false) }, enabled = !isSyncing) {
-                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isSyncing) "Syncing..." else "Sync Now")
-                        }
-                        OutlinedButton(onClick = { onSyncNow(true) }, enabled = !isSyncing) {
-                            Text("Full Resync")
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onClearCache, enabled = !isSyncing) {
-                        Icon(
-                            Icons.Default.DeleteForever,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Clear Cached Cloud Data (keeps BLE HR & Rides)", color = MaterialTheme.colorScheme.error)
+                    Button(onClick = { onSaveGeminiSettings(geminiKey, geminiModel, athleteNotes) }) {
+                        Text("Save Gemini Settings")
                     }
                 }
             }
 
-            // 8. Backup & Restore (Google Drive & Portable Export)
+            // 5. Backup & Restore (Google Drive & Portable Export)
             item {
                 val recordingActive = isHrRecording || isAirBikeRecording
                 val controlsEnabled = !backupUiState.isBusy && !isSyncing && !recordingActive
@@ -1443,7 +1249,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "8. Backup & Restore",
+                            text = "5. Backup & Restore",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -1538,8 +1344,294 @@ fun SettingsScreen(
                 }
             }
 
+            // 6. Legacy Cloud Sync (Hevy & Strava — Optional, collapsible)
+            item {
+                val hevyConnected = state.hevyApiKey.isNotBlank()
+                val legacyStatusSummary = buildList {
+                    if (hevyConnected) add("Hevy connected")
+                    if (state.isStravaConnected) add("Strava connected")
+                }.joinToString(" · ").ifBlank { "Disconnected (standalone mode)" }
+
+                SectionCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showLegacyCloudSync = !showLegacyCloudSync }
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "6. Legacy Cloud Sync (Optional)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Hevy & Strava import · $legacyStatusSummary",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showLegacyCloudSync) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (showLegacyCloudSync) "Collapse legacy cloud sync" else "Expand legacy cloud sync",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showLegacyCloudSync) {
+                        Column(modifier = Modifier.padding(top = 12.dp)) {
+                            Text(
+                                text = "Training Hub works 100% standalone without Hevy or Strava. You can keep these connected to import history, or disconnect anytime — all imported workouts, rides, PRs, exercises, and routines stay preserved locally.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(12.dp))
+
+                            // Hevy Pro API
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Hevy Pro API", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                if (hevyConnected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = "Connected",
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Optional historical import from hevy.com/settings?developer.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = hevyKey,
+                                onValueChange = { hevyKey = it },
+                                label = { Text("Hevy Pro API Key") },
+                                singleLine = true,
+                                visualTransformation = if (showHevyKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showHevyKey = !showHevyKey }) {
+                                        Icon(
+                                            if (showHevyKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "Toggle visibility"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { onSaveHevyKey(hevyKey) }) {
+                                    Text("Save Key")
+                                }
+                                OutlinedButton(
+                                    onClick = { onTestHevy(hevyKey) },
+                                    enabled = hevyKey.isNotBlank()
+                                ) {
+                                    Text("Test")
+                                }
+                                if (hevyConnected) {
+                                    TextButton(onClick = { showDisconnectHevyConfirm = true }) {
+                                        Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(12.dp))
+
+                            // Strava Personal API
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Strava Personal API", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                if (state.isStravaConnected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = "Connected",
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Optional historical ride import from strava.com/settings/api (Callback Domain: ${TrainingConfig.STRAVA_CALLBACK_DOMAIN}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (state.isStravaConnected) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Connected${state.stravaAthleteName.takeIf { it.isNotBlank() }?.let { " as $it" }.orEmpty()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = stravaId,
+                                onValueChange = { stravaId = it },
+                                label = { Text("Strava Client ID") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = stravaSecret,
+                                onValueChange = { stravaSecret = it },
+                                label = { Text("Strava Client Secret") },
+                                singleLine = true,
+                                visualTransformation = if (showStravaSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showStravaSecret = !showStravaSecret }) {
+                                        Icon(
+                                            if (showStravaSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "Toggle visibility"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        onSaveStravaCredentials(stravaId, stravaSecret)
+                                        onConnectStrava(stravaId, stravaSecret)
+                                    },
+                                    enabled = stravaId.isNotBlank() && stravaSecret.isNotBlank()
+                                ) {
+                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (state.isStravaConnected) "Reconnect Strava" else "Connect Strava")
+                                }
+                                if (state.isStravaConnected) {
+                                    OutlinedButton(onClick = onDisconnectStrava) {
+                                        Text("Disconnect")
+                                    }
+                                }
+                            }
+
+                            if (state.bikes.isNotEmpty() || state.selectedBikeGearId.isNotBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                Text("Air-Bike Gear Filter", style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Box {
+                                    OutlinedButton(onClick = { bikeMenuOpen = true }) {
+                                        Text(
+                                            if (state.selectedBikeGearId.isBlank()) "All indoor rides with cadence"
+                                            else "${state.selectedBikeGearName} (${state.selectedBikeGearId})"
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = bikeMenuOpen,
+                                        onDismissRequest = { bikeMenuOpen = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("All rides with cadence (no gear filter)") },
+                                            onClick = {
+                                                onSelectBike("", "All rides")
+                                                bikeMenuOpen = false
+                                            }
+                                        )
+                                        state.bikes.forEach { b ->
+                                            DropdownMenuItem(
+                                                text = { Text("${b.name} (${b.id})") },
+                                                onClick = {
+                                                    onSelectBike(b.id, b.name)
+                                                    bikeMenuOpen = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(12.dp))
+
+                            // Cloud Sync & Cache controls
+                            Text("Cloud Sync & Cache", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Last sync: ${Formatters.syncTimestamp(state.lastSyncEpochMs)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (state.lastSyncSummary.isNotBlank()) {
+                                Text(
+                                    text = state.lastSyncSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Stored locally: ${state.cachedWorkoutCount} workouts · ${state.cachedRideCount} Strava rides (${state.cachedStreamCount} streams) · ${state.cachedLocalRideCount} BLE rides · ${state.cachedTemplateCount} exercises · ${state.cachedHrSessionCount} BLE HR sessions · ${state.cachedHealthConnectDays} HC days",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { onSyncNow(false) }, enabled = !isSyncing) {
+                                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isSyncing) "Syncing..." else "Sync Now")
+                                }
+                                OutlinedButton(onClick = { onSyncNow(true) }, enabled = !isSyncing) {
+                                    Text("Full Resync")
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(onClick = onClearCache, enabled = !isSyncing) {
+                                Icon(
+                                    Icons.Default.DeleteForever,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear Cached Cloud Data (keeps local workouts, BLE HR & Rides)", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    if (showDisconnectHevyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectHevyConfirm = false },
+            title = { Text("Disconnect Hevy?") },
+            text = {
+                Text(
+                    "This removes your Hevy API key from Training Hub so the app no longer syncs with Hevy.\n\n" +
+                        "100% of your imported workouts, PRs, exercises, and routines remain safely stored on your phone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisconnectHevyConfirm = false
+                        hevyKey = ""
+                        onDisconnectHevy()
+                    }
+                ) { Text("Disconnect Hevy") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectHevyConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showExportDialog) {
