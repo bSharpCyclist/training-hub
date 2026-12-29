@@ -104,13 +104,19 @@ enum class LoadBasis(
         key = "DURATION_ONLY",
         displayLabel = "Timed / Duration",
         inputHint = "seconds",
-        volumeFormulaDescription = "tracked by duration"
+        volumeFormulaDescription = "0 lb — tracked by duration"
     ),
     WEIGHT_DURATION(
         key = "WEIGHT_DURATION",
         displayLabel = "Weighted Duration / Carry",
         inputHint = "lb × sec",
-        volumeFormulaDescription = "tracked by load × duration"
+        volumeFormulaDescription = "0 lb — tracked by load × duration"
+    ),
+    REPS_ONLY(
+        key = "REPS_ONLY",
+        displayLabel = "Reps Only (No Volume)",
+        inputHint = "reps",
+        volumeFormulaDescription = "0 lb — excluded from volume"
     ),
     LEGACY_HEVY(
         key = "LEGACY_HEVY",
@@ -126,6 +132,12 @@ enum class LoadBasis(
         BODYWEIGHT_ASSISTED -> "bodyweight_assisted"
         DURATION_ONLY -> "duration"
         WEIGHT_DURATION -> "weight_duration"
+        REPS_ONLY -> "reps_only"
+    }
+
+    fun countsTowardVolume(): Boolean = when (this) {
+        REPS_ONLY, DURATION_ONLY, WEIGHT_DURATION -> false
+        else -> true
     }
 
     companion object {
@@ -136,6 +148,7 @@ enum class LoadBasis(
             BODYWEIGHT_ONLY,
             BODYWEIGHT_WEIGHTED,
             BODYWEIGHT_ASSISTED,
+            REPS_ONLY,
             DURATION_ONLY,
             WEIGHT_DURATION
         )

@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -624,6 +625,48 @@ fun ExerciseEditorDialog(
                     }
                 }
 
+                // Explicit Include/Exclude from Volume toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Count toward lifting volume", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (loadBasis.countsTowardVolume()) {
+                                "Included in session & weekly volume totals"
+                            } else {
+                                "Excluded (0 lb volume — e.g. hanging raises, core, planks)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = loadBasis.countsTowardVolume(),
+                        onCheckedChange = { include ->
+                            if (!include) {
+                                loadBasis = if (loadBasis == LoadBasis.DURATION_ONLY || loadBasis == LoadBasis.WEIGHT_DURATION) {
+                                    loadBasis
+                                } else {
+                                    LoadBasis.REPS_ONLY
+                                }
+                                bwFactorText = "0.0"
+                            } else {
+                                loadBasis = LoadBasis.defaultFor(
+                                    equipment = equipment,
+                                    tonalAttachment = if (equipment == ExerciseEquipment.TONAL) tonalAttachment else null
+                                )
+                                if (bwFactorText.toDoubleOrNull() == 0.0) {
+                                    bwFactorText = "1.0"
+                                }
+                            }
+                        }
+                    )
+                }
+
                 // Load & Volume Rule dropdown
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -651,6 +694,9 @@ fun ExerciseEditorDialog(
                                     },
                                     onClick = {
                                         loadBasis = b
+                                        if (b == LoadBasis.REPS_ONLY || b == LoadBasis.DURATION_ONLY) {
+                                            bwFactorText = "0.0"
+                                        }
                                         basisMenuExpanded = false
                                     }
                                 )

@@ -38,13 +38,27 @@ class ExerciseLibraryRepository(
         val existing = dao.getAllExerciseTemplates()
 
         // 1. One-time smart classification of legacy Hevy templates (preserving IDs & titles)
-        if (credentials.exerciseCatalogSeedVersion < CURRENT_SEED_VERSION) {
+        val prevSeedVer = credentials.exerciseCatalogSeedVersion
+        if (prevSeedVer < 1) {
             val classifiedLegacy = existing
                 .filter { it.source == ExerciseSource.HEVY }
                 .map { ExerciseCatalogClassifier.classifyLegacyTemplate(it) }
             if (classifiedLegacy.isNotEmpty()) {
                 dao.upsertExerciseTemplates(classifiedLegacy)
                 changes += classifiedLegacy.size
+            }
+        } else if (prevSeedVer < 2) {
+            // Gently upgrade v1 zero-BW core templates (e.g. Hanging Leg/Oblique Raise) to explicit REPS_ONLY
+            val upgradedCore = existing
+                .filter {
+                    (it.source == ExerciseSource.HEVY || it.source == ExerciseSource.SEED) &&
+                        ExerciseCatalogClassifier.inferBodyweightFactor(it.title.lowercase()) == 0.0 &&
+                        (it.loadBasis == LoadBasis.BODYWEIGHT_ONLY.key || it.loadBasis == LoadBasis.BODYWEIGHT_WEIGHTED.key)
+                }
+                .map { it.copy(loadBasis = LoadBasis.REPS_ONLY.key, bodyweightFactor = 0.0) }
+            if (upgradedCore.isNotEmpty()) {
+                dao.upsertExerciseTemplates(upgradedCore)
+                changes += upgradedCore.size
             }
         }
 
@@ -172,6 +186,6 @@ class ExerciseLibraryRepository(
 
     companion object {
         const val SEED_ASSET_FILE = "seed_exercises.json"
-        const val CURRENT_SEED_VERSION = 1
+        const val CURRENT_SEED_VERSION = 2
     }
 }

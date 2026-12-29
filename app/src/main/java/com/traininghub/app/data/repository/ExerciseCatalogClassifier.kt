@@ -40,9 +40,11 @@ object ExerciseCatalogClassifier {
     )
 
     private val ZERO_BW_CORE_HINTS = listOf(
-        "crunch", "sit up", "sit-up", "leg raise", "knee raise", "toes to bar",
-        "ab wheel", "dead bug", "bird dog", "mountain climber", "bicycle",
-        "flutter kick", "v-up", "v up", "russian twist", "plank", "hollow"
+        "crunch", "sit up", "sit-up", "leg raise", "knee raise", "oblique",
+        "hip raise", "toes to bar", "ab wheel", "dead bug", "bird dog",
+        "mountain climber", "bicycle", "flutter kick", "v-up", "v up",
+        "russian twist", "plank", "hollow", "windshield", "dragon flag",
+        "jackknife", "toe touch", "back extension", "hyperextension", "superman"
     )
 
     /**
@@ -89,16 +91,22 @@ object ExerciseCatalogClassifier {
             null
         }
 
+        val inferredBwFactor = inferBodyweightFactor(lowerTitle)
         val loadBasis: LoadBasis = when {
             lowerType == "duration" -> LoadBasis.DURATION_ONLY
             lowerType == "weight_duration" -> LoadBasis.WEIGHT_DURATION
-            lowerType == "bodyweight_weighted" -> LoadBasis.BODYWEIGHT_WEIGHTED
+            lowerType == "bodyweight_weighted" -> {
+                if (inferredBwFactor == 0.0) LoadBasis.REPS_ONLY else LoadBasis.BODYWEIGHT_WEIGHTED
+            }
             lowerType == "bodyweight_assisted" || lowerType == "bodyweight_assisted_reps" -> LoadBasis.BODYWEIGHT_ASSISTED
             lowerType == "bodyweight_reps" || lowerType == "reps_only" || equipment == ExerciseEquipment.BODYWEIGHT -> {
-                if (lowerTitle.contains("plank") || lowerTitle.contains("hang") || lowerTitle.contains("hold")) {
-                    LoadBasis.DURATION_ONLY
-                } else {
-                    LoadBasis.BODYWEIGHT_ONLY
+                when {
+                    lowerTitle.contains("plank") || lowerTitle.contains("hang") || lowerTitle.contains("hold") -> {
+                        if (lowerTitle.contains("raise") || lowerTitle.contains("toes")) LoadBasis.REPS_ONLY
+                        else LoadBasis.DURATION_ONLY
+                    }
+                    inferredBwFactor == 0.0 -> LoadBasis.REPS_ONLY
+                    else -> LoadBasis.BODYWEIGHT_ONLY
                 }
             }
             isUnilateral -> LoadBasis.UNILATERAL_SINGLE_SIDE
@@ -120,7 +128,9 @@ object ExerciseCatalogClassifier {
         val bodyweightFactor: Double = when (loadBasis) {
             LoadBasis.BODYWEIGHT_ONLY,
             LoadBasis.BODYWEIGHT_WEIGHTED,
-            LoadBasis.BODYWEIGHT_ASSISTED -> inferBodyweightFactor(lowerTitle)
+            LoadBasis.BODYWEIGHT_ASSISTED -> inferredBwFactor
+            LoadBasis.REPS_ONLY,
+            LoadBasis.DURATION_ONLY -> 0.0
             else -> 1.0
         }
 

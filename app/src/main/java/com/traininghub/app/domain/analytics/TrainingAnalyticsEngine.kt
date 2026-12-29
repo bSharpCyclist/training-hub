@@ -313,8 +313,17 @@ object TrainingAnalyticsEngine {
                 when (type) {
                     "bodyweight_weighted", "bodyweight_reps" -> {
                         if (type == "bodyweight_weighted") {
-                            val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
-                            (bw + weightLb) * reps
+                            // Hevy's API marks exercises like Hanging Leg Raise / Hanging Oblique Raise as
+                            // bodyweight_weighted (to allow optional ankle/DB weight), but Hevy itself does NOT
+                            // add full athlete bodyweight to core/raise exercises—only to suspension moves like dips/pull-ups.
+                            val bwFactor = com.traininghub.app.data.repository.ExerciseCatalogClassifier
+                                .inferBodyweightFactor(set.exerciseTitle.lowercase())
+                            if (bwFactor > 0.0) {
+                                val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                                (bw + weightLb) * reps
+                            } else {
+                                if (weightLb > 0.0) weightLb * reps else 0.0
+                            }
                         } else {
                             if (weightLb > 0.0) weightLb * reps else 0.0
                         }
@@ -344,6 +353,7 @@ object TrainingAnalyticsEngine {
                 val eff = max(0.0, bw * set.bodyweightFactor.coerceAtLeast(0.0) - max(0.0, weightLb))
                 eff * reps
             }
+            LoadBasis.REPS_ONLY,
             LoadBasis.DURATION_ONLY,
             LoadBasis.WEIGHT_DURATION -> 0.0
         }
@@ -1212,8 +1222,14 @@ object TrainingAnalyticsEngine {
         val effectiveLoadLb: Double = when (basis) {
             LoadBasis.LEGACY_HEVY -> {
                 if (set.exerciseType.equals("bodyweight_weighted", ignoreCase = true)) {
-                    val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
-                    if (bw > 0.0) bw + max(0.0, loggedWeightLb) else loggedWeightLb
+                    val bwFactor = com.traininghub.app.data.repository.ExerciseCatalogClassifier
+                        .inferBodyweightFactor(set.exerciseTitle.lowercase())
+                    if (bwFactor > 0.0) {
+                        val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
+                        if (bw > 0.0) bw + max(0.0, loggedWeightLb) else loggedWeightLb
+                    } else {
+                        loggedWeightLb
+                    }
                 } else {
                     loggedWeightLb
                 }
@@ -1234,6 +1250,7 @@ object TrainingAnalyticsEngine {
                 val bw = bodyweightOn(epochToLocalDate(set.startEpochMs, zoneId), sortedBodyweights)
                 max(0.0, bw * set.bodyweightFactor.coerceAtLeast(0.0) - max(0.0, loggedWeightLb))
             }
+            LoadBasis.REPS_ONLY,
             LoadBasis.DURATION_ONLY,
             LoadBasis.WEIGHT_DURATION -> 0.0
         }

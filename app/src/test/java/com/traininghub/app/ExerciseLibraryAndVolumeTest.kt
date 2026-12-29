@@ -140,7 +140,7 @@ class ExerciseLibraryAndVolumeTest {
     }
 
     @Test
-    fun `legacy Hevy unweighted bodyweight sets keep original 0 lb volume`() {
+    fun `legacy Hevy unweighted bodyweight sets and hanging leg or oblique raises count 0 lb volume`() {
         val bw = listOf(
             BodyMeasurementEntity(date = "2026-12-20", weightKg = 180.0 * TrainingConfig.KG_PER_LB, weightLb = 180.0)
         )
@@ -151,7 +151,56 @@ class ExerciseLibraryAndVolumeTest {
             reps = 10,
             loadBasis = LoadBasis.LEGACY_HEVY.key
         )
+        // Hevy's API classifies Hanging Leg Raise / Hanging Oblique Raise as bodyweight_weighted
+        val legacyHangingLegRaise = mkSet(
+            exTitle = "Hanging Leg Raise",
+            exType = "bodyweight_weighted",
+            weightLb = null,
+            reps = 15,
+            loadBasis = LoadBasis.LEGACY_HEVY.key
+        )
+        val legacyHangingObliqueRaise = mkSet(
+            exTitle = "Hanging Oblique Raise",
+            exType = "bodyweight_weighted",
+            weightLb = null,
+            reps = 12,
+            loadBasis = LoadBasis.LEGACY_HEVY.key
+        )
+        val legacyWeightedLegRaise = mkSet(
+            exTitle = "Hanging Leg Raise",
+            exType = "bodyweight_weighted",
+            weightLb = 10.0,
+            reps = 10,
+            loadBasis = LoadBasis.LEGACY_HEVY.key
+        )
+        val repsOnlySet = mkSet(
+            exTitle = "Hanging Oblique Raise",
+            weightLb = null,
+            reps = 14,
+            loadBasis = LoadBasis.REPS_ONLY.key,
+            bwFactor = 0.0
+        )
+
         assertEquals(0.0, TrainingAnalyticsEngine.computeSetVolumeLb(legacyPullup, bw, ZoneOffset.UTC), 0.01)
+        assertEquals(0.0, TrainingAnalyticsEngine.computeSetVolumeLb(legacyHangingLegRaise, bw, ZoneOffset.UTC), 0.01)
+        assertEquals(0.0, TrainingAnalyticsEngine.computeSetVolumeLb(legacyHangingObliqueRaise, bw, ZoneOffset.UTC), 0.01)
+        // Adding a 10 lb DB between feet counts only the 10 lb external load (10 * 10 = 100 lb), not full 180 lb BW
+        assertEquals(100.0, TrainingAnalyticsEngine.computeSetVolumeLb(legacyWeightedLegRaise, bw, ZoneOffset.UTC), 0.5)
+        assertEquals(0.0, TrainingAnalyticsEngine.computeSetVolumeLb(repsOnlySet, bw, ZoneOffset.UTC), 0.01)
+
+        // Legacy classifier maps Hanging Oblique Raise to REPS_ONLY (0 lb volume)
+        val classified = ExerciseCatalogClassifier.classifyLegacyTemplate(
+            ExerciseTemplateEntity(
+                id = "hevy_oblique",
+                title = "Hanging Oblique Raise",
+                type = "bodyweight_weighted",
+                primaryMuscleGroup = "abdominals",
+                equipment = "none",
+                isCustom = true
+            )
+        )
+        assertEquals(LoadBasis.REPS_ONLY.key, classified.loadBasis)
+        assertEquals(0.0, classified.bodyweightFactor, 0.01)
     }
 
     @Test
