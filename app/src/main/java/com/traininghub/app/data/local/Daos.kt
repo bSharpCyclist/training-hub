@@ -28,6 +28,24 @@ interface TrainingDao {
     @Query("SELECT * FROM workout_sets WHERE workoutId = :workoutId ORDER BY exerciseIndex ASC, setIndex ASC")
     suspend fun getSetsForWorkout(workoutId: String): List<WorkoutSetEntity>
 
+    @Query("SELECT * FROM workout_sets WHERE workoutId IN (:workoutIds)")
+    suspend fun getSetsForWorkouts(workoutIds: List<String>): List<WorkoutSetEntity>
+
+    @Query(
+        """
+        UPDATE workout_sets
+        SET loadBasis = :loadBasis, bodyweightFactor = :bodyweightFactor
+        WHERE exerciseTemplateId = :templateId
+           OR (exerciseTemplateId IS NULL AND LOWER(exerciseTitle) = LOWER(:exerciseTitle))
+        """
+    )
+    suspend fun updateSetVolumeRuleForExercise(
+        templateId: String,
+        exerciseTitle: String,
+        loadBasis: String,
+        bodyweightFactor: Double
+    ): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWorkouts(workouts: List<WorkoutEntity>)
 

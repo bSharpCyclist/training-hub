@@ -103,7 +103,8 @@ fun ExerciseLibraryScreen(
         bodyweightFactor: Double,
         implementWeightLb: Double?,
         defaultRestSeconds: Int,
-        notes: String?
+        notes: String?,
+        applyToPastSets: Boolean
     ) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
@@ -333,8 +334,8 @@ fun ExerciseLibraryScreen(
         ExerciseEditorDialog(
             initial = null,
             onDismiss = { showCreateDialog = false },
-            onSave = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes ->
-                onSaveExercise(null, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes)
+            onSave = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
+                onSaveExercise(null, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast)
                 showCreateDialog = false
             }
         )
@@ -476,7 +477,8 @@ fun ExerciseEditorDialog(
         bodyweightFactor: Double,
         implementWeightLb: Double?,
         defaultRestSeconds: Int,
-        notes: String?
+        notes: String?,
+        applyToPastSets: Boolean
     ) -> Unit
 ) {
     var title by remember { mutableStateOf(initial?.title.orEmpty()) }
@@ -504,6 +506,7 @@ fun ExerciseEditorDialog(
         mutableStateOf((initial?.defaultRestSeconds ?: 90).toString())
     }
     var notes by remember { mutableStateOf(initial?.notes.orEmpty()) }
+    var applyToPastSets by remember { mutableStateOf(false) }
 
     var muscleMenuExpanded by remember { mutableStateOf(false) }
     var basisMenuExpanded by remember { mutableStateOf(false) }
@@ -779,6 +782,33 @@ fun ExerciseEditorDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (initial != null) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Also recalculate past workouts",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Apply this volume rule to already-logged sets for this exercise",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = applyToPastSets,
+                            onCheckedChange = { applyToPastSets = it }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -797,7 +827,8 @@ fun ExerciseEditorDialog(
                         bwFactor,
                         barLb,
                         restSec,
-                        notes.trim().ifBlank { null }
+                        notes.trim().ifBlank { null },
+                        applyToPastSets
                     )
                 },
                 enabled = title.trim().isNotBlank()

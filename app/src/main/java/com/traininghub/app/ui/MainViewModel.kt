@@ -1344,7 +1344,8 @@ class MainViewModel(
         bodyweightFactor: Double,
         implementWeightLb: Double?,
         defaultRestSeconds: Int,
-        notes: String?
+        notes: String?,
+        applyToPastSets: Boolean = false
     ) {
         viewModelScope.launch {
             val res = exerciseLibraryRepo.saveExercise(
@@ -1358,16 +1359,27 @@ class MainViewModel(
                 bodyweightFactor = bodyweightFactor,
                 implementWeightLb = implementWeightLb,
                 defaultRestSeconds = defaultRestSeconds,
-                notes = notes
+                notes = notes,
+                applyToPastSets = applyToPastSets
             )
-            res.onSuccess { saved ->
-                _exerciseStatusBanner.value = if (existingId == null) {
-                    "Added \"${saved.title}\" (${equipment.displayLabel})"
-                } else {
-                    "Updated \"${saved.title}\""
+            res.onSuccess { (saved, updatedSets) ->
+                _exerciseStatusBanner.value = when {
+                    existingId == null -> "Added \"${saved.title}\" (${equipment.displayLabel})"
+                    applyToPastSets -> "Updated \"${saved.title}\" & recalculated $updatedSets past sets"
+                    else -> "Updated \"${saved.title}\""
                 }
             }.onFailure { err ->
                 _exerciseStatusBanner.value = err.message ?: "Failed to save exercise."
+            }
+        }
+    }
+
+    fun recalculateExerciseHistory(templateId: String) {
+        viewModelScope.launch {
+            exerciseLibraryRepo.recalculatePastSetsForExercise(templateId).onSuccess { count ->
+                _exerciseStatusBanner.value = "Recalculated $count past sets with current volume rule."
+            }.onFailure { err ->
+                _exerciseStatusBanner.value = err.message ?: "Failed to recalculate history."
             }
         }
     }

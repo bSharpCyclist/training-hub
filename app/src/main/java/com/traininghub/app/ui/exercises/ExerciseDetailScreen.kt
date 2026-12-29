@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,6 +71,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ExerciseDetailScreen(
     detail: ExerciseDetailData?,
+    statusMessage: String? = null,
     onBack: () -> Unit,
     onSaveExercise: (
         existingId: String?,
@@ -82,8 +84,10 @@ fun ExerciseDetailScreen(
         bodyweightFactor: Double,
         implementWeightLb: Double?,
         defaultRestSeconds: Int,
-        notes: String?
+        notes: String?,
+        applyToPastSets: Boolean
     ) -> Unit,
+    onRecalculateHistory: (templateId: String) -> Unit = {},
     onCloneToEquipment: (
         sourceId: String,
         newEquipment: ExerciseEquipment,
@@ -164,6 +168,23 @@ fun ExerciseDetailScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (!statusMessage.isNullOrBlank()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
             // 1. Setup & Volume Rule Card
             item {
                 Card(
@@ -224,6 +245,17 @@ fun ExerciseDetailScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(10.dp)
                                 )
+                            }
+                        }
+
+                        if (detail.sessions.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { onRecalculateHistory(tpl.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Apply Volume Rule to Past Workouts (${detail.sessions.size})")
                             }
                         }
 
@@ -378,8 +410,8 @@ fun ExerciseDetailScreen(
         ExerciseEditorDialog(
             initial = tpl,
             onDismiss = { showEditDialog = false },
-            onSave = { title, newEq, att, variant, muscle, newBasis, bwFactor, barLb, restSec, notes ->
-                onSaveExercise(tpl.id, title, newEq, att, variant, muscle, newBasis, bwFactor, barLb, restSec, notes)
+            onSave = { title, newEq, att, variant, muscle, newBasis, bwFactor, barLb, restSec, notes, applyToPast ->
+                onSaveExercise(tpl.id, title, newEq, att, variant, muscle, newBasis, bwFactor, barLb, restSec, notes, applyToPast)
                 showEditDialog = false
             }
         )

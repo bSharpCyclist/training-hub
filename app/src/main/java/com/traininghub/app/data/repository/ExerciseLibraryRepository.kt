@@ -97,8 +97,9 @@ class ExerciseLibraryRepository(
         bodyweightFactor: Double,
         implementWeightLb: Double?,
         defaultRestSeconds: Int,
-        notes: String?
-    ): Result<ExerciseTemplateEntity> = withContext(Dispatchers.IO) {
+        notes: String?,
+        applyToPastSets: Boolean = false
+    ): Result<Pair<ExerciseTemplateEntity, Int>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTitle = title.trim()
             require(cleanTitle.isNotBlank()) { "Exercise name cannot be empty." }
@@ -129,7 +130,30 @@ class ExerciseLibraryRepository(
                 source = existing?.source ?: ExerciseSource.LOCAL
             )
             dao.upsertExerciseTemplate(entity)
-            entity
+            val updatedSetsCount = if (applyToPastSets) {
+                dao.updateSetVolumeRuleForExercise(
+                    templateId = entity.id,
+                    exerciseTitle = existing?.title ?: entity.title,
+                    loadBasis = entity.loadBasis,
+                    bodyweightFactor = entity.bodyweightFactor
+                )
+            } else {
+                0
+            }
+            entity to updatedSetsCount
+        }
+    }
+
+    suspend fun recalculatePastSetsForExercise(templateId: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val template = dao.getExerciseTemplateById(templateId)
+                ?: error("Exercise not found.")
+            dao.updateSetVolumeRuleForExercise(
+                templateId = template.id,
+                exerciseTitle = template.title,
+                loadBasis = template.loadBasis,
+                bodyweightFactor = template.bodyweightFactor
+            )
         }
     }
 

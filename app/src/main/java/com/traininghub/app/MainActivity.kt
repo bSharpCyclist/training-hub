@@ -499,7 +499,7 @@ private fun TrainingHubRoot(
                             viewModel.openExerciseDetail(exId)
                             navController.navigate(ROUTE_EXERCISE_DETAIL)
                         },
-                        onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes ->
+                        onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
                             viewModel.saveExercise(
                                 existingId = id,
                                 title = title,
@@ -511,7 +511,8 @@ private fun TrainingHubRoot(
                                 bodyweightFactor = bwFactor,
                                 implementWeightLb = barLb,
                                 defaultRestSeconds = restSec,
-                                notes = notes
+                                notes = notes,
+                                applyToPastSets = applyToPast
                             )
                         }
                     )
@@ -520,8 +521,9 @@ private fun TrainingHubRoot(
                 composable(ROUTE_EXERCISE_DETAIL) {
                     ExerciseDetailScreen(
                         detail = activeExerciseDetail,
+                        statusMessage = exerciseStatusBanner,
                         onBack = { navController.popBackStack() },
-                        onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes ->
+                        onSaveExercise = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
                             viewModel.saveExercise(
                                 existingId = id,
                                 title = title,
@@ -533,8 +535,12 @@ private fun TrainingHubRoot(
                                 bodyweightFactor = bwFactor,
                                 implementWeightLb = barLb,
                                 defaultRestSeconds = restSec,
-                                notes = notes
+                                notes = notes,
+                                applyToPastSets = applyToPast
                             )
+                        },
+                        onRecalculateHistory = { templateId ->
+                            viewModel.recalculateExerciseHistory(templateId)
                         },
                         onCloneToEquipment = { sourceId, newEq, att, variant, newTitle ->
                             viewModel.cloneExerciseToEquipment(

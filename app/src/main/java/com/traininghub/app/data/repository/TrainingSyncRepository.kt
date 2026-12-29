@@ -292,7 +292,21 @@ class TrainingSyncRepository(
             page++
         }
         if (workoutsToSave.isNotEmpty()) {
-            dao.replaceWorkoutsAndSets(workoutsToSave, setsToSave)
+            // Preserve any custom per-exercise volume rules the user explicitly applied to past sets
+            val existingSetsById = dao.getSetsForWorkouts(workoutsToSave.map { it.id })
+                .associateBy { it.id }
+            val mergedSets = setsToSave.map { incoming ->
+                val prev = existingSetsById[incoming.id]
+                if (prev != null && prev.loadBasis != com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key) {
+                    incoming.copy(
+                        loadBasis = prev.loadBasis,
+                        bodyweightFactor = prev.bodyweightFactor
+                    )
+                } else {
+                    incoming
+                }
+            }
+            dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
         }
 
         // 4. Routine Folders & Routines
