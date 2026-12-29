@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,9 +26,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
@@ -37,7 +41,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,9 +50,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,48 +62,75 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBarsPadding
+import com.traininghub.app.domain.model.ExerciseEquipment
+import com.traininghub.app.domain.model.LoadBasis
+import com.traininghub.app.domain.model.MuscleGroup
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.RoutineExerciseDraft
 import com.traininghub.app.domain.model.RoutineSetDraft
+import com.traininghub.app.domain.model.TonalAttachment
+import com.traininghub.app.domain.model.equipmentBadgeLabel
+import com.traininghub.app.domain.model.equipmentEnum
+import com.traininghub.app.domain.model.loadBasisEnum
+import com.traininghub.app.domain.model.muscleEnum
 import com.traininghub.app.ui.components.TrainingHubTopBar
+import com.traininghub.app.ui.exercises.EquipmentPill
+import com.traininghub.app.ui.exercises.ExerciseEditorDialog
+import com.traininghub.app.ui.exercises.equipmentBadgeColor
 
 /**
- * Interactive Review & Approve screen for creating or updating Hevy routines.
- * Displays every set's weight in lb, warmup/working type, and fixed reps or rep ranges
- * before pushing anything to Hevy.
+ * Local-first Review & Edit screen for creating or updating routines.
+ * Supports AI-imported/proposed drafts, equipment-aware exercise matching,
+ * superset grouping, dynamic per-hand/total weight hints, and optional transition push to Hevy.
  */
 @Composable
 fun RoutineReviewScreen(
     initialDraft: RoutineDraft,
     folders: List<RoutineFolderEntity>,
     templates: List<ExerciseTemplateEntity>,
+    hasHevyKey: Boolean,
     isSaving: Boolean,
     statusMessage: String?,
     onBack: () -> Unit,
     onCreateFolder: (String, (RoutineFolderEntity) -> Unit) -> Unit,
-    onCreateCustomExercise: (title: String, type: String, equipment: String, muscle: String, onCreated: (ExerciseTemplateEntity) -> Unit) -> Unit,
-    onSaveToHevy: (RoutineDraft) -> Unit
+    onCreateLocalExercise: (
+        title: String,
+        equipment: ExerciseEquipment,
+        tonalAttachment: TonalAttachment?,
+        variantTag: String?,
+        primaryMuscle: MuscleGroup,
+        loadBasis: LoadBasis,
+        bodyweightFactor: Double,
+        implementWeightLb: Double?,
+        defaultRestSeconds: Int,
+        notes: String?,
+        onCreated: (ExerciseTemplateEntity) -> Unit
+    ) -> Unit,
+    onSaveRoutine: (RoutineDraft, alsoPushToHevy: Boolean) -> Unit
 ) {
     var draft by remember(initialDraft) { mutableStateOf(initialDraft) }
+    var alsoPushToHevy by remember(initialDraft) { mutableStateOf(false) }
     var folderMenuExpanded by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var pickerForExerciseIndex by remember { mutableStateOf<Int?>(null) } // -1 = add new exercise
-    var customExerciseDialogIndex by remember { mutableStateOf<Int?>(null) }
+    var createExerciseForIndex by remember { mutableStateOf<Int?>(null) } // -1 = add new exercise
 
+    val templateMap = remember(templates) { templates.associateBy { it.id } }
+    val activeTemplates = remember(templates) { templates.filter { !it.isArchived } }
     val selectedFolderName = folders.find { it.id == draft.folderId }?.title ?: "My Routines (No folder)"
     val hasUnresolvedExercises = draft.exercises.any { it.exerciseTemplateId.isBlank() }
+    val isUpdate = !draft.existingRoutineId.isNullOrBlank()
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TrainingHubTopBar(
-                title = if (draft.existingRoutineId.isNullOrBlank()) "Review New Routine" else "Review Routine Update",
-                subtitle = "Edit weights (lb), sets & reps before saving to Hevy",
+                title = if (isUpdate) "Edit Routine" else "Review New Routine",
+                subtitle = "Edit weights (lb), sets, reps & supersets before saving",
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -113,7 +143,7 @@ fun RoutineReviewScreen(
                 Column(
                     modifier = Modifier
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     if (!statusMessage.isNullOrBlank()) {
                         Text(
@@ -124,19 +154,45 @@ fun RoutineReviewScreen(
                             } else {
                                 MaterialTheme.colorScheme.primary
                             },
-                            modifier = Modifier.padding(bottom = 8.dp)
+                            modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
                     if (hasUnresolvedExercises) {
                         Text(
-                            text = "Match or create custom exercises for any amber-flagged items above before saving.",
+                            text = "Match or create exercises for amber-flagged items above before saving.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
+                    if (hasHevyKey) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Also push to Hevy",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Optional transition sync (local-only by default)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = alsoPushToHevy,
+                                onCheckedChange = { alsoPushToHevy = it }
+                            )
+                        }
+                    }
                     Button(
-                        onClick = { onSaveToHevy(draft) },
+                        onClick = { onSaveRoutine(draft, alsoPushToHevy && hasHevyKey) },
                         enabled = !isSaving && draft.title.isNotBlank() && draft.exercises.isNotEmpty() && !hasUnresolvedExercises,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -147,11 +203,17 @@ fun RoutineReviewScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Saving to Hevy...")
+                            Text(if (alsoPushToHevy && hasHevyKey) "Saving & pushing..." else "Saving locally...")
                         } else {
                             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(if (draft.existingRoutineId.isNullOrBlank()) "Approve & Create in Hevy" else "Approve & Update in Hevy")
+                            val label = when {
+                                alsoPushToHevy && hasHevyKey && isUpdate -> "Update Locally & Push to Hevy"
+                                alsoPushToHevy && hasHevyKey -> "Save & Push to Hevy"
+                                isUpdate -> "Update Routine Locally"
+                                else -> "Save Routine Locally"
+                            }
+                            Text(label)
                         }
                     }
                 }
@@ -165,8 +227,46 @@ fun RoutineReviewScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (draft.rationale.isNotBlank()) {
+                item(key = "coach_rationale") {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "AI Coach Rationale",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = draft.rationale,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             // Routine metadata card
-            item {
+            item(key = "routine_metadata") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(14.dp),
@@ -194,7 +294,7 @@ fun RoutineReviewScreen(
                                     onClick = { folderMenuExpanded = true },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Folder: $selectedFolderName")
+                                    Text("Folder: $selectedFolderName", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(
                                     expanded = folderMenuExpanded,
@@ -219,14 +319,14 @@ fun RoutineReviewScreen(
                                 }
                             }
                             IconButton(onClick = { showNewFolderDialog = true }) {
-                                Icon(Icons.Default.CreateNewFolder, contentDescription = "Create Hevy folder")
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = "Create folder")
                             }
                         }
 
                         OutlinedTextField(
                             value = draft.notes,
                             onValueChange = { draft = draft.copy(notes = it) },
-                            label = { Text("Routine notes (optional)") },
+                            label = { Text("Routine setup notes (optional)") },
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -240,6 +340,7 @@ fun RoutineReviewScreen(
                     index = exIdx,
                     total = draft.exercises.size,
                     exercise = ex,
+                    template = templateMap[ex.exerciseTemplateId],
                     onUpdate = { updated ->
                         val next = draft.exercises.toMutableList()
                         next[exIdx] = updated
@@ -269,19 +370,19 @@ fun RoutineReviewScreen(
                         draft = draft.copy(exercises = next)
                     },
                     onPickTemplate = { pickerForExerciseIndex = exIdx },
-                    onCreateCustom = { customExerciseDialogIndex = exIdx }
+                    onCreateCustom = { createExerciseForIndex = exIdx }
                 )
             }
 
             // Add Exercise button
-            item {
+            item(key = "add_exercise_btn") {
                 OutlinedButton(
                     onClick = { pickerForExerciseIndex = -1 },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Add Exercise from Hevy Library")
+                    Text("Add Exercise from Library")
                 }
             }
 
@@ -289,18 +390,19 @@ fun RoutineReviewScreen(
         }
     }
 
-    // Create Folder Dialog
+    // Create Local Folder Dialog
     if (showNewFolderDialog) {
         var newFolderTitle by remember { mutableStateOf(draft.folderNameHint.orEmpty()) }
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
-            title = { Text("Create Hevy Routine Folder") },
+            title = { Text("Create Routine Folder") },
             text = {
                 OutlinedTextField(
                     value = newFolderTitle,
                     onValueChange = { newFolderTitle = it },
                     label = { Text("Folder name (e.g. Saturday)") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
@@ -321,30 +423,37 @@ fun RoutineReviewScreen(
         )
     }
 
-    // Search & Pick Hevy Exercise Template Dialog
+    // Search & Pick Exercise Library Dialog
     pickerForExerciseIndex?.let { targetIdx ->
         var query by remember { mutableStateOf(if (targetIdx >= 0) draft.exercises[targetIdx].title else "") }
-        val filtered = remember(query, templates) {
+        val filtered = remember(query, activeTemplates) {
             val q = query.trim()
-            if (q.isBlank()) templates.take(50)
-            else templates.filter { it.title.contains(q, ignoreCase = true) }.take(50)
+            if (q.isBlank()) activeTemplates.take(60)
+            else activeTemplates.filter { tpl ->
+                tpl.title.contains(q, ignoreCase = true) ||
+                    tpl.equipmentBadgeLabel().contains(q, ignoreCase = true) ||
+                    tpl.muscleEnum().displayLabel.contains(q, ignoreCase = true) ||
+                    (tpl.variantTag?.contains(q, ignoreCase = true) == true)
+            }.take(60)
         }
         AlertDialog(
             onDismissRequest = { pickerForExerciseIndex = null },
-            title = { Text(if (targetIdx == -1) "Add Hevy Exercise" else "Match Hevy Exercise") },
+            title = { Text(if (targetIdx == -1) "Add Exercise" else "Match Exercise") },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        placeholder = { Text("Search Hevy exercises...") },
+                        placeholder = { Text("Search name, Tonal, dumbbell, muscle...") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
                         items(filtered, key = { it.id }) { tpl ->
+                            val eq = tpl.equipmentEnum()
+                            val basis = tpl.loadBasisEnum()
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -354,7 +463,7 @@ fun RoutineReviewScreen(
                                             next += RoutineExerciseDraft(
                                                 exerciseTemplateId = tpl.id,
                                                 title = tpl.title,
-                                                restSeconds = 90,
+                                                restSeconds = tpl.defaultRestSeconds,
                                                 sets = listOf(
                                                     RoutineSetDraft(type = "normal", weightLb = null, reps = 10)
                                                 )
@@ -370,9 +479,26 @@ fun RoutineReviewScreen(
                                     }
                                     .padding(vertical = 8.dp)
                             ) {
-                                Text(tpl.title, style = MaterialTheme.typography.bodyMedium)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = tpl.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    EquipmentPill(
+                                        label = tpl.equipmentBadgeLabel(),
+                                        color = equipmentBadgeColor(eq)
+                                    )
+                                }
                                 Text(
-                                    text = "${tpl.type}${tpl.primaryMuscleGroup?.let { " · $it" }.orEmpty()}${if (tpl.isCustom) " · Custom" else ""}",
+                                    text = "${tpl.muscleEnum().displayLabel} · ${basis.inputHint}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -382,86 +508,54 @@ fun RoutineReviewScreen(
                     }
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerForExerciseIndex = null
+                        createExerciseForIndex = targetIdx
+                    }
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New Exercise")
+                }
+            },
             dismissButton = {
                 TextButton(onClick = { pickerForExerciseIndex = null }) { Text("Close") }
             }
         )
     }
 
-    // Create Custom Exercise Dialog (with explicit exercise_type selection!)
-    customExerciseDialogIndex?.let { targetIdx ->
-        val currentEx = draft.exercises.getOrNull(targetIdx)
-        if (currentEx != null) {
-            var title by remember { mutableStateOf(currentEx.title) }
-            var exType by remember { mutableStateOf("weight_reps") }
-            var equipment by remember { mutableStateOf("none") }
-            var muscle by remember { mutableStateOf("other") }
-
-            val types = listOf("weight_reps", "reps_only", "bodyweight_reps", "bodyweight_assisted_reps", "duration")
-            val equipments = listOf("none", "barbell", "dumbbell", "machine", "kettlebell", "plate", "other")
-            val muscles = listOf("chest", "quadriceps", "hamstrings", "glutes", "lats", "upper_back", "lower_back", "shoulders", "biceps", "triceps", "abdominals", "full_body", "other")
-
-            AlertDialog(
-                onDismissRequest = { customExerciseDialogIndex = null },
-                title = { Text("Create Custom Hevy Exercise") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = title,
-                            onValueChange = { title = it },
-                            label = { Text("Exercise title") },
-                            singleLine = true
+    // Create New Local Exercise Dialog (full Tonal / Free Weight / Bodyweight / LoadBasis editor)
+    createExerciseForIndex?.let { targetIdx ->
+        val prefill = if (targetIdx >= 0) draft.exercises.getOrNull(targetIdx)?.title else null
+        ExerciseEditorDialog(
+            initial = null,
+            prefillTitle = prefill,
+            onDismiss = { createExerciseForIndex = null },
+            onSave = { title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, _ ->
+                onCreateLocalExercise(
+                    title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes
+                ) { created ->
+                    val next = draft.exercises.toMutableList()
+                    if (targetIdx == -1) {
+                        next += RoutineExerciseDraft(
+                            exerciseTemplateId = created.id,
+                            title = created.title,
+                            restSeconds = created.defaultRestSeconds,
+                            sets = listOf(RoutineSetDraft(type = "normal", weightLb = null, reps = 10))
                         )
-                        Text("Exercise Type (affects Hevy volume math):", style = MaterialTheme.typography.labelSmall)
-                        SimpleChipPicker(options = types, selected = exType, onSelect = { exType = it })
-                        Text("Equipment:", style = MaterialTheme.typography.labelSmall)
-                        SimpleChipPicker(options = equipments, selected = equipment, onSelect = { equipment = it })
-                        Text("Primary Muscle:", style = MaterialTheme.typography.labelSmall)
-                        SimpleChipPicker(options = muscles.take(8), selected = muscle, onSelect = { muscle = it })
+                    } else if (targetIdx in next.indices) {
+                        next[targetIdx] = next[targetIdx].copy(
+                            exerciseTemplateId = created.id,
+                            title = created.title
+                        )
                     }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            onCreateCustomExercise(title, exType, equipment, muscle) { created ->
-                                val next = draft.exercises.toMutableList()
-                                next[targetIdx] = next[targetIdx].copy(
-                                    exerciseTemplateId = created.id,
-                                    title = created.title
-                                )
-                                draft = draft.copy(exercises = next)
-                            }
-                            customExerciseDialogIndex = null
-                        }
-                    ) { Text("Create in Hevy") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { customExerciseDialogIndex = null }) { Text("Cancel") }
+                    draft = draft.copy(exercises = next)
                 }
-            )
-        }
-    }
-}
-
-@Composable
-private fun SimpleChipPicker(
-    options: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        options.chunked(3).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { opt ->
-                    FilterChip(
-                        selected = opt == selected,
-                        onClick = { onSelect(opt) },
-                        label = { Text(opt, style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
+                createExerciseForIndex = null
             }
-        }
+        )
     }
 }
 
@@ -470,6 +564,7 @@ private fun ExerciseDraftCard(
     index: Int,
     total: Int,
     exercise: RoutineExerciseDraft,
+    template: ExerciseTemplateEntity?,
     onUpdate: (RoutineExerciseDraft) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -478,6 +573,23 @@ private fun ExerciseDraftCard(
     onCreateCustom: () -> Unit
 ) {
     val isMapped = exercise.exerciseTemplateId.isNotBlank()
+    val loadBasis = template?.loadBasisEnum()
+    val weightColumnLabel = when (loadBasis) {
+        LoadBasis.PER_HAND_BILATERAL -> "Weight (lb/hand)"
+        LoadBasis.UNILATERAL_SINGLE_SIDE -> "Weight (L/R lb)"
+        LoadBasis.BODYWEIGHT_WEIGHTED -> "Added (lb)"
+        LoadBasis.BODYWEIGHT_ASSISTED -> "Assist (lb)"
+        LoadBasis.BODYWEIGHT_ONLY -> "Weight (BW)"
+        LoadBasis.REPS_ONLY -> "Weight (opt)"
+        else -> "Weight (lb)"
+    }
+    val supersetLabel = when (exercise.supersetId) {
+        null -> "No SS"
+        1 -> "SS A"
+        2 -> "SS B"
+        3 -> "SS C"
+        else -> "SS ${exercise.supersetId}"
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -494,12 +606,30 @@ private fun ExerciseDraftCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "${index + 1}. ${exercise.title}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${index + 1}. ${exercise.title}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (template != null) {
+                        Spacer(Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            EquipmentPill(
+                                label = template.equipmentBadgeLabel(),
+                                color = equipmentBadgeColor(template.equipmentEnum())
+                            )
+                            Text(
+                                text = template.loadBasisEnum().inputHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 if (index > 0) {
                     IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))
@@ -518,19 +648,19 @@ private fun ExerciseDraftCard(
             // Exercise mapping controls
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onPickTemplate, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text(if (isMapped) "Swap Exercise" else "Match in Hevy")
+                    Text(if (isMapped) "Swap Exercise" else "Match in Library")
                 }
                 if (!isMapped) {
                     TextButton(onClick = onCreateCustom, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text("Create Custom in Hevy")
+                        Text("Create in Library")
                     }
                 }
             }
 
-            // Rest seconds & Rep-Range toggle
+            // Rest seconds, Rep-Range toggle & Superset group
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
@@ -541,19 +671,35 @@ private fun ExerciseDraftCard(
                     label = { Text("Rest (s)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.width(100.dp)
+                    modifier = Modifier.width(88.dp)
                 )
                 FilterChip(
                     selected = exercise.useRepRanges,
                     onClick = { onUpdate(exercise.copy(useRepRanges = !exercise.useRepRanges)) },
-                    label = { Text(if (exercise.useRepRanges) "Rep Ranges (Hevy safe)" else "Fixed Reps") }
+                    label = { Text(if (exercise.useRepRanges) "Rep Ranges" else "Fixed Reps") }
+                )
+                FilterChip(
+                    selected = exercise.supersetId != null,
+                    onClick = {
+                        val nextSs = when (exercise.supersetId) {
+                            null -> 1
+                            1 -> 2
+                            2 -> 3
+                            else -> null
+                        }
+                        onUpdate(exercise.copy(supersetId = nextSs))
+                    },
+                    leadingIcon = if (exercise.supersetId != null) {
+                        { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                    } else null,
+                    label = { Text(supersetLabel) }
                 )
             }
 
             OutlinedTextField(
                 value = exercise.notes,
                 onValueChange = { onUpdate(exercise.copy(notes = it)) },
-                label = { Text("Exercise notes (optional)") },
+                label = { Text("Exercise setup notes (optional)") },
                 maxLines = 2,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -563,7 +709,7 @@ private fun ExerciseDraftCard(
             // Column headers for sets
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Type", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
-                Text("Weight (lb)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                Text(weightColumnLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = if (exercise.useRepRanges) "Min – Max Reps" else "Reps",

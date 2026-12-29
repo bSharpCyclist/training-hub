@@ -34,8 +34,11 @@ import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingDao
 import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.repository.AiCoachBridge
+import com.traininghub.app.data.repository.AiCoachPromptMode
 import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
+import com.traininghub.app.data.repository.RoutineRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
@@ -80,6 +83,7 @@ class MainViewModel(
     private val syncRepo: TrainingSyncRepository,
     private val coachRepo: GeminiCoachRepository,
     private val exerciseLibraryRepo: ExerciseLibraryRepository,
+    private val routineRepo: RoutineRepository,
     private val stravaAuth: StravaAuthManager,
     private val bleManager: BleConnectionManager,
     private val hrRecorder: HrRecordingController,
@@ -236,6 +240,18 @@ class MainViewModel(
 
     private val _routineSaveStatus = MutableStateFlow<String?>(null)
     val routineSaveStatus: StateFlow<String?> = _routineSaveStatus.asStateFlow()
+
+    private val _routineBanner = MutableStateFlow<String?>(null)
+    val routineBanner: StateFlow<String?> = _routineBanner.asStateFlow()
+
+    private val _routineImportError = MutableStateFlow<String?>(null)
+    val routineImportError: StateFlow<String?> = _routineImportError.asStateFlow()
+
+    private val _pendingAutoOpenReview = MutableStateFlow(false)
+    val pendingAutoOpenReview: StateFlow<Boolean> = _pendingAutoOpenReview.asStateFlow()
+
+    private val _pendingImportDialogText = MutableStateFlow<String?>(null)
+    val pendingImportDialogText: StateFlow<String?> = _pendingImportDialogText.asStateFlow()
 
     private val _settingsState = MutableStateFlow(loadSettingsSnapshot())
     val settingsState: StateFlow<SettingsUiState> = _settingsState.asStateFlow()
@@ -481,7 +497,7 @@ class MainViewModel(
     fun prepareAdjustRoutineCoachPrompt(routine: RoutineEntity, folderTitle: String) {
         startNewCoachThread()
         _coachPrefill.value =
-            "Review my Hevy routine \"${routine.title}\" (id: ${routine.id}, folder: $folderTitle) against my recent workouts and propose an updated version with next session's target weights in lb."
+            "Review my routine \"${routine.title}\" (id: ${routine.id}, folder: $folderTitle) against my recent workouts, PRs, and recovery, then propose an updated version with next session's target weights in lb."
     }
 
     fun consumeCoachPrefill() {
@@ -532,36 +548,115 @@ class MainViewModel(
         }
     }
 
-    // --- Routines Review & Approve ---
+    // --- Local-First Routines, Folders & Multi-LLM AI Coach Bridge (Options A & D) ---
 
     fun setRoutineDraftForReview(draft: RoutineDraft) {
         _routineSaveStatus.value = null
         _activeRoutineDraft.value = draft
     }
 
-    fun createHevyFolder(title: String, onCreated: (RoutineFolderEntity) -> Unit) {
+    fun setRoutineBanner(message: String?) {
+        _routineBanner.value = message
+    }
+
+    fun clearRoutineImportError() {
+        _routineImportError.value = null
+    }
+
+    fun consumeAutoOpenReview() {
+        _pendingAutoOpenReview.value = false
+    }
+
+    fun consumePendingImportDialogText() {
+        _pendingImportDialogText.value = null
+    }
+
+    fun createLocalFolder(title: String, onCreated: (RoutineFolderEntity) -> Unit = {}) {
         viewModelScope.launch {
-            val res = syncRepo.createHevyFolder(title)
+            val res = routineRepo.createLocalFolder(title)
             res.onSuccess { folder ->
-                _routineSaveStatus.value = "Created folder \"${folder.title}\" in Hevy"
+                val msg = "Created folder \"${folder.title}\""
+                _routineSaveStatus.value = msg
+                _routineBanner.value = msg
                 onCreated(folder)
             }.onFailure { err ->
-                _routineSaveStatus.value = "Error creating folder: ${err.message}"
+                val msg = "Error creating folder: ${err.message}"
+                _routineSaveStatus.value = msg
+                _routineBanner.value = msg
             }
         }
     }
 
-    fun createHevyCustomExercise(
+    fun renameRoutineFolder(folderId: Int, newTitle: String) {
+        viewModelScope.launch {
+            routineRepo.renameFolder(folderId, newTitle).onSuccess {
+                _routineBanner.value = "Renamed folder to \"${newTitle.trim()}\""
+            }.onFailure { err ->
+                _routineBanner.value = "Error renaming folder: ${err.message}"
+            }
+        }
+    }
+
+    fun deleteRoutineFolder(folderId: Int) {
+        viewModelScope.launch {
+            routineRepo.deleteFolder(folderId).onSuccess {
+                _routineBanner.value = "Deleted folder (routines moved to My Routines)"
+            }.onFailure { err ->
+                _routineBanner.value = "Error deleting folder: ${err.message}"
+            }
+        }
+    }
+
+    fun duplicateRoutine(routineId: String) {
+        viewModelScope.launch {
+            routineRepo.duplicateRoutine(routineId).onSuccess { copy ->
+                _routineBanner.value = "Duplicated as \"${copy.title}\""
+            }.onFailure { err ->
+                _routineBanner.value = "Error duplicating routine: ${err.message}"
+            }
+        }
+    }
+
+    fun deleteRoutine(routineId: String) {
+        viewModelScope.launch {
+            routineRepo.deleteRoutine(routineId).onSuccess {
+                _routineBanner.value = "Deleted routine"
+            }.onFailure { err ->
+                _routineBanner.value = "Error deleting routine: ${err.message}"
+            }
+        }
+    }
+
+    fun createLocalExerciseForRoutine(
         title: String,
-        exerciseType: String,
-        equipmentCategory: String,
-        muscleGroup: String,
+        equipment: ExerciseEquipment,
+        tonalAttachment: TonalAttachment?,
+        variantTag: String?,
+        primaryMuscle: MuscleGroup,
+        loadBasis: LoadBasis,
+        bodyweightFactor: Double,
+        implementWeightLb: Double?,
+        defaultRestSeconds: Int,
+        notes: String?,
         onCreated: (ExerciseTemplateEntity) -> Unit
     ) {
         viewModelScope.launch {
-            val res = syncRepo.createHevyCustomExercise(title, exerciseType, equipmentCategory, muscleGroup)
-            res.onSuccess { tpl ->
-                _routineSaveStatus.value = "Created custom exercise \"${tpl.title}\" (${tpl.type})"
+            val res = exerciseLibraryRepo.saveExercise(
+                existingId = null,
+                title = title,
+                equipment = equipment,
+                tonalAttachment = tonalAttachment,
+                variantTag = variantTag,
+                primaryMuscle = primaryMuscle,
+                loadBasis = loadBasis,
+                bodyweightFactor = bodyweightFactor,
+                implementWeightLb = implementWeightLb,
+                defaultRestSeconds = defaultRestSeconds,
+                notes = notes,
+                applyToPastSets = false
+            )
+            res.onSuccess { (tpl, _) ->
+                _routineSaveStatus.value = "Created \"${tpl.title}\" (${equipment.displayLabel})"
                 onCreated(tpl)
             }.onFailure { err ->
                 _routineSaveStatus.value = "Error creating exercise: ${err.message}"
@@ -569,20 +664,148 @@ class MainViewModel(
         }
     }
 
-    fun saveRoutineDraftToHevy(draft: RoutineDraft, onSaved: () -> Unit) {
+    fun saveRoutineDraftLocally(
+        draft: RoutineDraft,
+        alsoPushToHevy: Boolean = false,
+        onSaved: () -> Unit
+    ) {
         if (_isSavingRoutine.value) return
         viewModelScope.launch {
             _isSavingRoutine.value = true
             _routineSaveStatus.value = null
-            val res = syncRepo.saveRoutineToHevy(draft)
-            res.onSuccess { msg ->
-                _routineSaveStatus.value = msg
-                _syncBanner.value = msg
-                onSaved()
-            }.onFailure { err ->
-                _routineSaveStatus.value = "Error: ${err.message ?: "Could not save routine"}"
+
+            val wantsHevyPush = alsoPushToHevy && credentials.hevyApiKey.isNotBlank()
+            val hasLocalOnlyExercises = draft.exercises.any {
+                it.exerciseTemplateId.startsWith("local_") || it.exerciseTemplateId.startsWith("seed_")
             }
+
+            if (wantsHevyPush && !hasLocalOnlyExercises) {
+                val origId = draft.existingRoutineId
+                val isLocalRoutineId = origId.isNullOrBlank() || origId.startsWith("local_rt_")
+                val hevyDraft = draft.copy(
+                    existingRoutineId = if (isLocalRoutineId) null else origId,
+                    folderId = draft.folderId?.takeIf { it > 0 }
+                )
+                // If updating an existing Hevy routine that was previously edited locally, allow Hevy refresh
+                if (!isLocalRoutineId) {
+                    withContext(Dispatchers.IO) { dao.deleteRoutine(origId!!) }
+                }
+                val hevyRes = syncRepo.saveRoutineToHevy(hevyDraft)
+                hevyRes.onSuccess { msg ->
+                    if (isLocalRoutineId && !origId.isNullOrBlank()) {
+                        withContext(Dispatchers.IO) { dao.deleteRoutine(origId) }
+                    }
+                    _routineSaveStatus.value = msg
+                    _routineBanner.value = msg
+                    _syncBanner.value = msg
+                    onSaved()
+                }.onFailure { hevyErr ->
+                    // Always preserve user's work locally even if Hevy push failed
+                    routineRepo.saveLocalRoutine(draft).onSuccess { saved ->
+                        val msg = "Saved \"${saved.title}\" locally (Hevy push failed: ${hevyErr.message})"
+                        _routineSaveStatus.value = msg
+                        _routineBanner.value = msg
+                        onSaved()
+                    }.onFailure { localErr ->
+                        _routineSaveStatus.value = "Error: ${localErr.message ?: "Could not save routine"}"
+                    }
+                }
+            } else {
+                val res = routineRepo.saveLocalRoutine(draft)
+                res.onSuccess { saved ->
+                    val isUpdate = !draft.existingRoutineId.isNullOrBlank()
+                    val msg = when {
+                        wantsHevyPush && hasLocalOnlyExercises ->
+                            "Saved \"${saved.title}\" locally (Hevy push skipped: contains local/Tonal exercises)"
+                        isUpdate -> "Updated \"${saved.title}\" locally"
+                        else -> "Saved \"${saved.title}\" locally"
+                    }
+                    _routineSaveStatus.value = msg
+                    _routineBanner.value = msg
+                    onSaved()
+                }.onFailure { err ->
+                    _routineSaveStatus.value = "Error: ${err.message ?: "Could not save routine"}"
+                }
+            }
+
             _isSavingRoutine.value = false
+        }
+    }
+
+    fun buildAiCoachExportPrompt(
+        mode: AiCoachPromptMode,
+        targetRoutine: RoutineEntity? = null,
+        customRequest: String = ""
+    ): String {
+        return AiCoachBridge.buildCoachContextPrompt(
+            mode = mode,
+            dashboard = dashboardData.value,
+            templates = exerciseTemplates.value,
+            prSummaries = exercisePrSummaries.value,
+            folders = routineFolders.value,
+            routines = routines.value,
+            athleteNotes = credentials.athleteNotes,
+            maxHrBpm = credentials.userMaxHrBpm,
+            targetRoutine = targetRoutine,
+            customRequest = customRequest
+        )
+    }
+
+    fun importRoutineFromAiText(
+        rawText: String,
+        onImported: (RoutineDraft) -> Unit
+    ) {
+        viewModelScope.launch {
+            _routineImportError.value = null
+            val (tpls, flds) = withContext(Dispatchers.IO) {
+                var t = dao.getAllExerciseTemplates()
+                if (t.isEmpty()) {
+                    runCatching { exerciseLibraryRepo.ensureSeededAndClassified() }
+                    t = dao.getAllExerciseTemplates()
+                }
+                t to dao.getAllRoutineFolders()
+            }
+            val result = AiCoachBridge.parseRoutineImportText(rawText, tpls, flds)
+            result.onSuccess { parsed ->
+                _activeRoutineDraft.value = parsed.draft
+                _routineSaveStatus.value = if (parsed.unmatchedCount > 0) {
+                    "Imported \"${parsed.draft.title}\" (${parsed.matchedCount} matched, ${parsed.unmatchedCount} need matching or creation)"
+                } else {
+                    "Imported \"${parsed.draft.title}\" (${parsed.matchedCount} exercises matched)"
+                }
+                onImported(parsed.draft)
+            }.onFailure { err ->
+                _routineImportError.value = err.message ?: "Could not parse AI routine JSON."
+            }
+        }
+    }
+
+    fun onIncomingSharedText(sharedText: String) {
+        val cleaned = sharedText.trim()
+        if (cleaned.isBlank()) return
+        viewModelScope.launch {
+            _routineImportError.value = null
+            val (tpls, flds) = withContext(Dispatchers.IO) {
+                var t = dao.getAllExerciseTemplates()
+                if (t.isEmpty()) {
+                    runCatching { exerciseLibraryRepo.ensureSeededAndClassified() }
+                    t = dao.getAllExerciseTemplates()
+                }
+                t to dao.getAllRoutineFolders()
+            }
+            val result = AiCoachBridge.parseRoutineImportText(cleaned, tpls, flds)
+            result.onSuccess { parsed ->
+                _activeRoutineDraft.value = parsed.draft
+                _routineSaveStatus.value = if (parsed.unmatchedCount > 0) {
+                    "Imported shared routine (${parsed.matchedCount} matched, ${parsed.unmatchedCount} need matching)"
+                } else {
+                    "Imported shared routine (${parsed.matchedCount} exercises matched)"
+                }
+                _pendingAutoOpenReview.value = true
+            }.onFailure { err ->
+                _routineImportError.value = err.message ?: "Could not parse shared routine JSON."
+                _pendingImportDialogText.value = cleaned
+            }
         }
     }
 
@@ -1496,6 +1719,7 @@ class MainViewModel(
         private val syncRepo: TrainingSyncRepository,
         private val coachRepo: GeminiCoachRepository,
         private val exerciseLibraryRepo: ExerciseLibraryRepository,
+        private val routineRepo: RoutineRepository,
         private val stravaAuth: StravaAuthManager,
         private val bleManager: BleConnectionManager,
         private val hrRecorder: HrRecordingController,
@@ -1512,6 +1736,7 @@ class MainViewModel(
                 syncRepo = syncRepo,
                 coachRepo = coachRepo,
                 exerciseLibraryRepo = exerciseLibraryRepo,
+                routineRepo = routineRepo,
                 stravaAuth = stravaAuth,
                 bleManager = bleManager,
                 hrRecorder = hrRecorder,

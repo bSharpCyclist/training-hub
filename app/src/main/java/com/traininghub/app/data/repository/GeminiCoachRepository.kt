@@ -16,22 +16,17 @@ import com.traininghub.app.data.remote.gemini.GeminiGenerationConfig
 import com.traininghub.app.data.remote.gemini.GeminiPart
 import com.traininghub.app.data.remote.gemini.GeminiTool
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
+import com.traininghub.app.domain.model.ExerciseEquipment
 import com.traininghub.app.domain.model.RoutineDraft
-import com.traininghub.app.domain.model.RoutineExerciseDraft
-import com.traininghub.app.domain.model.RoutineSetDraft
+import com.traininghub.app.domain.model.equipmentBadgeLabel
+import com.traininghub.app.domain.model.equipmentEnum
+import com.traininghub.app.domain.model.loadBasisEnum
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.ZoneId
@@ -150,8 +145,11 @@ class GeminiCoachRepository(
                 val fnCall = parts.firstNotNullOfOrNull { it.functionCall }
 
                 var draft: RoutineDraft? = null
-                if (fnCall != null && fnCall.name == TOOL_PROPOSE_ROUTINE && fnCall.args != null) {
-                    draft = parseRoutineProposal(fnCall.args, templates, folders)
+                if (fnCall != null &&
+                    (fnCall.name == TOOL_PROPOSE_ROUTINE || fnCall.name == LEGACY_TOOL_PROPOSE_ROUTINE) &&
+                    fnCall.args != null
+                ) {
+                    draft = AiCoachBridge.parseRoutineObject(fnCall.args, templates, folders)
                 }
 
                 val replyText = when {
@@ -165,7 +163,7 @@ class GeminiCoachRepository(
                         if (draft.rationale.isNotBlank()) {
                             append("\n\n${draft.rationale}")
                         }
-                        append("\n\nTap **Review & Approve** below to inspect or tweak weights, sets, and rep ranges before saving to Hevy.")
+                        append("\n\nTap **Review & Save** below to inspect or tweak weights, sets, and rep ranges before saving locally.")
                     }
                     else -> {
                         val reason = candidate?.finishReason ?: response.promptFeedback?.blockReason
@@ -220,16 +218,21 @@ class GeminiCoachRepository(
 
         return buildString {
             appendLine("You are the user's personal strength and conditioning coach inside their Android app Training Hub.")
-            appendLine("You have live access to their combined Hevy (lifting, bodyweight, routines), Strava (REP Strive Airbike intervals & lifting HR), direct Garmin BLE 1 Hz heart rate strap recordings, and Google Health / Health Connect recovery & daily activity metrics below.")
+            appendLine("You have live access to their combined lifting workouts & routines, bodyweight, REP Strive Airbike intervals, direct Garmin BLE 1 Hz heart rate recordings, and Google Health / Health Connect recovery & daily activity metrics below.")
             appendLine("Be concise, direct, data-driven, and practical. Always express lifting weights in pounds (lb).")
             appendLine()
             appendLine("## Routine Proposal Rule")
-            appendLine("Whenever the user asks you to suggest, create, build, adjust, or update a Hevy workout routine, ALWAYS call the `propose_hevy_routine` tool with exact exercises, warm-up and working sets, suggested weights in lb, rest times, and notes. Also include a brief plain-text coaching note explaining your choices.")
-            appendLine("Use exact Hevy exercise titles from the athlete's exercise library whenever possible.")
+            appendLine("Whenever the user asks you to suggest, create, build, adjust, or update a workout routine, ALWAYS call the `propose_routine` tool with exact exercises, warm-up and working sets, suggested weights in lb, rest times, optional superset groups, and notes. Also include a brief plain-text coaching note explaining your choices.")
+            appendLine("Prefer exact `exercise_template_id` and `title` values from the athlete's Exercise Library below. When an exercise has equipment variants (e.g., Tonal Rope vs Gym Cable), match the exact equipment and Tonal attachment.")
             appendLine("If an exercise uses any rep range (e.g. 10-12 on a back-off set), set `rep_range_start` and `rep_range_end` on every set of that exercise (for fixed sets like 6 reps, use start=6, end=6).")
             appendLine()
-            appendLine("## Athlete & Equipment Notes")
+            appendLine("## Athlete, Equipment & Weight Rules")
             appendLine(credentials.athleteNotes.ifBlank { TrainingConfig.DEFAULT_ATHLETE_NOTES })
+            appendLine("- Weight entry conventions by exercise type:")
+            appendLine("  - Barbell / Trap Bar / EZ-Bar / Tonal Smart Bar / Tonal Rope / Cable: specify **total lb** (include bar weight, e.g. 56 lb Rogue TB-3 trap bar).")
+            appendLine("  - Bilateral Dumbbells & Tonal Dual Handles (`lb / hand (×2)`): specify **weight per hand/arm** as shown on the dumbbell or Tonal screen.")
+            appendLine("  - Unilateral / Single-Arm (`lb (L/R set)`): log left and right sides as separate sets.")
+            appendLine("  - Weighted Bodyweight (`BW + lb`): specify added weight in lb; pure Bodyweight (`BW`) omit or 0.")
             appendLine("- Configured Max HR for 5-zone breakdown: $maxHrBpm bpm.")
             appendLine()
 
@@ -366,13 +369,13 @@ class GeminiCoachRepository(
             }
 
             if (folders.isNotEmpty()) {
-                appendLine("## Hevy Routine Folders")
+                appendLine("## Routine Folders")
                 folders.forEach { f -> appendLine("- id=${f.id}: ${f.title}") }
                 appendLine()
             }
 
             if (routines.isNotEmpty()) {
-                appendLine("## Existing Hevy Routines")
+                appendLine("## Existing Routines")
                 val folderMap = folders.associateBy { it.id }
                 routines.take(20).forEach { r ->
                     val fName = r.folderId?.let { folderMap[it]?.title } ?: "My Routines"
@@ -381,12 +384,19 @@ class GeminiCoachRepository(
                 appendLine()
             }
 
-            val recentExerciseNames = sets.map { it.exerciseTitle }.distinct().take(60)
-            val customExerciseNames = templates.filter { it.isCustom }.map { it.title }
-            val knownExercises = (recentExerciseNames + customExerciseNames).distinct()
-            if (knownExercises.isNotEmpty()) {
-                appendLine("## Athlete's Used & Custom Hevy Exercises (prefer these exact titles)")
-                appendLine(knownExercises.joinToString("; "))
+            val activeTemplates = templates.filter { !it.isArchived }
+            val usedTemplateIds = sets.mapNotNull { it.exerciseTemplateId }.toSet()
+            val prioritizedTemplates = (
+                activeTemplates.filter { it.id in usedTemplateIds } +
+                    activeTemplates.filter { it.id !in usedTemplateIds && (it.isCustom || it.equipmentEnum() == ExerciseEquipment.TONAL) } +
+                    activeTemplates.filter { it.id !in usedTemplateIds && !it.isCustom && it.equipmentEnum() != ExerciseEquipment.TONAL }
+                ).distinctBy { it.id }.take(80)
+
+            if (prioritizedTemplates.isNotEmpty()) {
+                appendLine("## Athlete's Exercise Library (prefer these exact `exercise_template_id` and `title` values)")
+                prioritizedTemplates.forEach { t ->
+                    appendLine("- id=`${t.id}` | ${t.title} | ${t.equipmentBadgeLabel()} | input: ${t.loadBasisEnum().inputHint}")
+                }
             }
         }
     }
@@ -397,11 +407,11 @@ class GeminiCoachRepository(
             put("properties", buildJsonObject {
                 put("mode", buildJsonObject {
                     put("type", "STRING")
-                    put("description", "Either 'create' for a new routine or 'update' to modify an existing Hevy routine.")
+                    put("description", "Either 'create' for a new routine or 'update' to modify an existing routine.")
                 })
                 put("existing_routine_id", buildJsonObject {
                     put("type", "STRING")
-                    put("description", "Required only when mode is 'update'. Exact Hevy routine id.")
+                    put("description", "Required only when mode is 'update'. Exact routine id from Existing Routines.")
                 })
                 put("title", buildJsonObject {
                     put("type", "STRING")
@@ -409,7 +419,7 @@ class GeminiCoachRepository(
                 })
                 put("folder_name", buildJsonObject {
                     put("type", "STRING")
-                    put("description", "Target Hevy folder name, e.g. 'Saturday', 'Wednesday', 'Ab Workouts'.")
+                    put("description", "Target folder name, e.g. 'Saturday', 'Wednesday', 'Ab Workouts'.")
                 })
                 put("notes", buildJsonObject {
                     put("type", "STRING")
@@ -417,24 +427,40 @@ class GeminiCoachRepository(
                 })
                 put("rationale", buildJsonObject {
                     put("type", "STRING")
-                    put("description", "Short summary of why you chose these exercises and weights.")
+                    put("description", "Short summary of why you chose these exercises, weights, and rep targets.")
                 })
                 put("exercises", buildJsonObject {
                     put("type", "ARRAY")
                     put("items", buildJsonObject {
                         put("type", "OBJECT")
                         put("properties", buildJsonObject {
+                            put("exercise_template_id", buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Optional exact exercise template id from the Exercise Library.")
+                            })
                             put("title", buildJsonObject {
                                 put("type", "STRING")
-                                put("description", "Exact Hevy exercise title.")
+                                put("description", "Exact exercise title from the Exercise Library.")
+                            })
+                            put("equipment", buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Optional equipment hint: BARBELL, DUMBBELL, TONAL, BODYWEIGHT, CABLE, MACHINE, TRAP_BAR, EZ_BAR, KETTLEBELL.")
+                            })
+                            put("tonal_attachment", buildJsonObject {
+                                put("type", "STRING")
+                                put("description", "Only when equipment is TONAL: HANDLES, SMART_BAR, ROPE, or ANKLE_STRAP.")
                             })
                             put("rest_seconds", buildJsonObject {
                                 put("type", "INTEGER")
                                 put("description", "Rest timer between sets in seconds, e.g. 90, 120, 180.")
                             })
+                            put("superset_id", buildJsonObject {
+                                put("type", "INTEGER")
+                                put("description", "Optional superset group integer (e.g. 1 for SS A, 2 for SS B) shared by paired exercises.")
+                            })
                             put("notes", buildJsonObject {
                                 put("type", "STRING")
-                                put("description", "Exercise notes, e.g. bar weight or form cue.")
+                                put("description", "Exercise setup or form cues.")
                             })
                             put("sets", buildJsonObject {
                                 put("type", "ARRAY")
@@ -447,7 +473,7 @@ class GeminiCoachRepository(
                                         })
                                         put("weight_lb", buildJsonObject {
                                             put("type", "NUMBER")
-                                            put("description", "Suggested load in pounds (lb). Omit or 0 for unweighted bodyweight.")
+                                            put("description", "Suggested load in pounds (lb) following the exercise's input convention (e.g. per hand for bilateral DB/Tonal handles). Omit or 0 for unweighted bodyweight.")
                                         })
                                         put("reps", buildJsonObject {
                                             put("type", "INTEGER")
@@ -485,103 +511,14 @@ class GeminiCoachRepository(
 
         return GeminiFunctionDeclaration(
             name = TOOL_PROPOSE_ROUTINE,
-            description = "Proposes a structured Hevy workout routine (create or update) for the athlete to review, edit, and approve before saving to Hevy.",
+            description = "Proposes a structured workout routine (create or update) for the athlete to review, edit, and save locally in Training Hub.",
             parameters = params
         )
     }
 
-    private fun parseRoutineProposal(
-        args: JsonObject,
-        templates: List<ExerciseTemplateEntity>,
-        folders: List<RoutineFolderEntity>
-    ): RoutineDraft {
-        val mode = args["mode"]?.jsonPrimitive?.content ?: "create"
-        val existingId = if (mode.equals("update", ignoreCase = true)) {
-            args["existing_routine_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        } else null
-        val title = args["title"]?.jsonPrimitive?.content ?: "Suggested Routine"
-        val folderHint = args["folder_name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        val matchedFolder = folderHint?.let { hint ->
-            folders.find { it.title.equals(hint, ignoreCase = true) }
-                ?: folders.find { it.title.contains(hint, ignoreCase = true) }
-        }
-        val notes = args["notes"]?.jsonPrimitive?.content.orEmpty()
-        val rationale = args["rationale"]?.jsonPrimitive?.content.orEmpty()
-
-        val rawExercises = (args["exercises"] as? JsonArray)?.mapNotNull { el ->
-            runCatching { el.jsonObject }.getOrNull()
-        }.orEmpty()
-
-        val exercises = rawExercises.map { exObj ->
-            val exTitle = exObj["title"]?.jsonPrimitive?.content ?: "Exercise"
-            val matchedTemplate = resolveTemplate(exTitle, templates)
-            val restSec = exObj["rest_seconds"]?.jsonPrimitive?.intOrNull ?: 90
-            val exNotes = exObj["notes"]?.jsonPrimitive?.content.orEmpty()
-
-            val rawSets = (exObj["sets"] as? JsonArray)?.mapNotNull { el ->
-                runCatching { el.jsonObject }.getOrNull()
-            }.orEmpty()
-
-            val sets = rawSets.map { sObj ->
-                val sType = sObj["type"]?.jsonPrimitive?.content?.lowercase()
-                    ?.takeIf { it in setOf("warmup", "normal", "failure", "dropset") }
-                    ?: "normal"
-                val wLb = sObj["weight_lb"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-                val reps = sObj["reps"]?.jsonPrimitive?.intOrNull
-                val rStart = sObj["rep_range_start"]?.jsonPrimitive?.intOrNull
-                val rEnd = sObj["rep_range_end"]?.jsonPrimitive?.intOrNull
-                val dur = sObj["duration_seconds"]?.jsonPrimitive?.intOrNull
-                RoutineSetDraft(
-                    type = sType,
-                    weightLb = wLb,
-                    reps = reps ?: rStart,
-                    repRangeStart = rStart,
-                    repRangeEnd = rEnd,
-                    durationSeconds = dur
-                )
-            }
-
-            val usesRange = sets.any { it.repRangeStart != null && it.repRangeEnd != null && it.repRangeStart != it.repRangeEnd }
-            RoutineExerciseDraft(
-                exerciseTemplateId = matchedTemplate?.id.orEmpty(),
-                title = matchedTemplate?.title ?: exTitle,
-                restSeconds = restSec,
-                notes = exNotes,
-                useRepRanges = usesRange,
-                sets = sets
-            )
-        }
-
-        return RoutineDraft(
-            existingRoutineId = existingId,
-            title = title,
-            folderId = matchedFolder?.id,
-            folderNameHint = folderHint,
-            notes = notes,
-            rationale = rationale,
-            exercises = exercises
-        )
-    }
-
-    private fun resolveTemplate(
-        title: String,
-        templates: List<ExerciseTemplateEntity>
-    ): ExerciseTemplateEntity? {
-        val clean = title.trim()
-        templates.find { it.title.equals(clean, ignoreCase = true) }?.let { return it }
-        val normalized = normalizeName(clean)
-        templates.find { normalizeName(it.title) == normalized }?.let { return it }
-        return templates.firstOrNull {
-            val tNorm = normalizeName(it.title)
-            tNorm.contains(normalized) || normalized.contains(tNorm)
-        }
-    }
-
-    private fun normalizeName(s: String): String =
-        s.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
-
     companion object {
-        const val TOOL_PROPOSE_ROUTINE = "propose_hevy_routine"
+        const val TOOL_PROPOSE_ROUTINE = "propose_routine"
+        const val LEGACY_TOOL_PROPOSE_ROUTINE = "propose_hevy_routine"
         const val DEFAULT_NEW_THREAD_TITLE = "New Chat"
 
         fun deriveThreadTitle(prompt: String): String {

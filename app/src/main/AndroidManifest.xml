@@ -80,6 +80,13 @@
                     android:host="traininghub.local"
                     android:pathPrefix="/oauth/strava" />
             </intent-filter>
+
+            <!-- Option A: Receive shared AI routine text/JSON directly from Claude, Gemini, or ChatGPT -->
+            <intent-filter android:label="Import Routine to Training Hub">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Required for Android <=13 Health Connect permissions rationale -->

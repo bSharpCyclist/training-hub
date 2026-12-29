@@ -142,7 +142,7 @@ fun CoachScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Add your personal Gemini API key in Settings to ask for feedback and generate Hevy routines.",
+                        text = "Add your personal Gemini API key in Settings for in-app coaching, or use Share to AI on the Routines tab with your Claude, Gemini, or ChatGPT subscription.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -163,9 +163,9 @@ fun CoachScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val quickPrompts = listOf(
-                "Review latest workout" to "Provide feedback on my latest Hevy workout and suggest any adjustments for next time.",
+                "Review latest workout" to "Provide feedback on my latest strength workout and suggest any adjustments for next time.",
                 "Analyze last air-bike" to "Analyze my latest REP Strive Airbike ride and tell me how my sprint RPM, power, and HR look.",
-                "Build Saturday routine" to "Recommend and build a Saturday workout routine in my Saturday folder based on my recent Hevy workouts and air-bike fatigue. Include warm-ups and working weights in lb.",
+                "Build Saturday routine" to "Recommend and build a Saturday workout routine in my Saturday folder based on my recent workouts, PRs, and recovery. Include warm-ups and working weights in lb.",
                 "Build Wednesday routine" to "Recommend and build a Wednesday routine in my Wednesday folder consistent with my past Wednesday sessions, including warm-ups and suggested weights in lb."
             )
             quickPrompts.forEach { (label, prompt) ->
@@ -226,7 +226,7 @@ fun CoachScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Gemini automatically sees your synced Hevy workouts, bodyweight, routines, and Strava air-bike intervals. Tap the chat icon above to switch between saved conversations.",
+                            text = "Gemini automatically sees your workouts, PRs, bodyweight, routines, air-bike intervals, and Health Connect recovery. Tap the chat icon above to switch between saved conversations.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp)
@@ -272,7 +272,7 @@ fun CoachScreen(
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("Ask for feedback or a new Hevy routine...") },
+                placeholder = { Text("Ask for feedback or a new workout routine...") },
                 modifier = Modifier.weight(1f),
                 maxLines = 4,
                 shape = RoundedCornerShape(22.dp)
@@ -529,7 +529,7 @@ private fun RoutineProposalCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (draft.existingRoutineId.isNullOrBlank()) "PROPOSED NEW HEVY ROUTINE" else "PROPOSED HEVY ROUTINE UPDATE",
+                    text = if (draft.existingRoutineId.isNullOrBlank()) "PROPOSED NEW ROUTINE" else "PROPOSED ROUTINE UPDATE",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -566,7 +566,7 @@ private fun RoutineProposalCard(
                     if (ex.exerciseTemplateId.isNotBlank()) {
                         Icon(
                             Icons.Default.CheckCircle,
-                            contentDescription = "Matched in Hevy",
+                            contentDescription = "Matched in Exercise Library",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
@@ -591,7 +591,7 @@ private fun RoutineProposalCard(
                 onClick = onReview,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Review, Edit & Save to Hevy")
+                Text("Review, Edit & Save Routine")
             }
         }
     }
