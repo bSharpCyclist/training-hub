@@ -458,7 +458,7 @@ class HealthConnectRepository(
                 "Health Connect is not available on this device."
             }
             require(st.canWriteWorkouts) {
-                "Grant Health Connect write permission (Exercise) in Settings → 5. Google Health / Health Connect first."
+                "Grant Health Connect write permission (Exercise) in Settings → 3. Google Health / Health Connect first."
             }
             val client = getClientOrNull() ?: error("Health Connect client unavailable.")
             val bundle = HealthConnectMapper.buildWorkoutRecords(workout)

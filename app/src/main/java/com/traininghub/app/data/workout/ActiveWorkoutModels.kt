@@ -150,6 +150,7 @@ sealed interface WorkoutCommand {
     ) : WorkoutCommand
     data class RemoveExercise(val exerciseIndex: Int) : WorkoutCommand
     data class MoveExercise(val fromIndex: Int, val toIndex: Int) : WorkoutCommand
+    data class SyncExerciseTemplate(val template: ExerciseTemplateEntity) : WorkoutCommand
     data class StartRestTimer(val seconds: Int, val exerciseTitle: String) : WorkoutCommand
     data class AdjustRestTimer(val deltaSec: Int) : WorkoutCommand
     data object SkipRestTimer : WorkoutCommand
@@ -472,6 +473,47 @@ object ActiveWorkoutReducer {
                     nextState = state.copy(exercises = nextExercises, focusedExerciseIndex = command.toIndex),
                     recordUndoSnapshot = true,
                     undoLabel = "Reordered ${moved.title}",
+                    shouldCheckpoint = true
+                )
+            }
+
+            is WorkoutCommand.SyncExerciseTemplate -> {
+                val tpl = command.template
+                var changed = false
+                val nextExercises = state.exercises.map { ex ->
+                    if (ex.exerciseTemplateId == tpl.id) {
+                        changed = true
+                        val newBasis = tpl.loadBasisEnum()
+                        val isUni = newBasis == LoadBasis.UNILATERAL_SINGLE_SIDE
+                        val updatedSets = ex.sets.mapIndexed { idx, s ->
+                            when {
+                                isUni && s.side.isNullOrBlank() -> s.copy(side = if (idx % 2 == 0) "L" else "R")
+                                !isUni && !s.side.isNullOrBlank() -> s.copy(side = null)
+                                else -> s
+                            }
+                        }
+                        ex.copy(
+                            title = tpl.title,
+                            equipmentBadge = tpl.equipmentBadgeLabel(),
+                            equipment = tpl.equipmentEnum(),
+                            loadBasis = newBasis,
+                            bodyweightFactor = tpl.bodyweightFactor,
+                            restSeconds = tpl.defaultRestSeconds,
+                            routineNotes = tpl.notes?.trim().orEmpty().ifBlank { ex.routineNotes },
+                            sets = updatedSets
+                        )
+                    } else {
+                        ex
+                    }
+                }
+                if (!changed) return ReducerOutcome(state)
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(exercises = nextExercises),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
                     shouldCheckpoint = true
                 )
             }

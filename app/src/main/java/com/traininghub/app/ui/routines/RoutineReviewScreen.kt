@@ -375,8 +375,9 @@ fun RoutineReviewScreen(
                     }
                 } else emptyList()
 
-                if (isContinuedFromPrev && ex.supersetId != null) {
-                    SupersetConnectorBar(supersetId = ex.supersetId)
+                val curSs = ex.supersetId
+                if (isContinuedFromPrev && curSs != null) {
+                    SupersetConnectorBar(supersetId = curSs)
                 }
 
                 ExerciseDraftCard(

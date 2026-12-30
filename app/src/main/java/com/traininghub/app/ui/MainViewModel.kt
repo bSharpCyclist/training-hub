@@ -392,7 +392,10 @@ class MainViewModel(
         credentials.hevyApiKey.isNotBlank() ||
             credentials.isStravaConnected ||
             credentials.hasSavedBikeDevice ||
-            healthConnectRepo.status.value.isConnected
+            credentials.hasSavedHrDevice ||
+            healthConnectRepo.status.value.isConnected ||
+            dashboardData.value.recentWorkouts.isNotEmpty() ||
+            routines.value.isNotEmpty()
 
     fun syncNow(forceFull: Boolean = false) {
         if (_isSyncing.value) return
@@ -665,7 +668,8 @@ class MainViewModel(
                 notes = notes,
                 applyToPastSets = false
             )
-            res.onSuccess { (tpl, _) ->
+            res.onSuccess { saveRes ->
+                val tpl = saveRes.template
                 _routineSaveStatus.value = "Created \"${tpl.title}\" (${equipment.displayLabel})"
                 onCreated(tpl)
             }.onFailure { err ->
@@ -845,6 +849,16 @@ class MainViewModel(
         }
     }
 
+    fun disconnectHevy() {
+        credentials.hevyApiKey = ""
+        _settingsState.update {
+            it.copy(
+                hevyApiKey = "",
+                statusBanner = "Hevy disconnected. All imported workouts, PRs, exercises, and routines remain preserved locally."
+            )
+        }
+    }
+
     fun saveStravaCredentials(clientId: String, clientSecret: String) {
         credentials.stravaClientId = clientId.trim()
         credentials.stravaClientSecret = clientSecret.trim()
@@ -894,7 +908,7 @@ class MainViewModel(
             it.copy(
                 isStravaConnected = false,
                 stravaAthleteName = "",
-                statusBanner = "Strava disconnected."
+                statusBanner = "Strava disconnected. All historical rides remain preserved locally."
             )
         }
     }
@@ -1595,14 +1609,53 @@ class MainViewModel(
                 notes = notes,
                 applyToPastSets = applyToPastSets
             )
-            res.onSuccess { (saved, updatedSets) ->
+            res.onSuccess { saveRes ->
+                val saved = saveRes.template
+                if (activeWorkoutController.state.value.isActive) {
+                    activeWorkoutController.dispatch(WorkoutCommand.SyncExerciseTemplate(saved))
+                }
+                val details = buildList {
+                    if (saveRes.renamedSetsCount > 0) add("renamed ${saveRes.renamedSetsCount} past sets")
+                    if (saveRes.updatedRoutinesCount > 0) add("updated ${saveRes.updatedRoutinesCount} routine(s)")
+                    if (applyToPastSets) add("recalculated ${saveRes.updatedSetsVolumeCount} past sets")
+                }
                 _exerciseStatusBanner.value = when {
                     existingId == null -> "Added \"${saved.title}\" (${equipment.displayLabel})"
-                    applyToPastSets -> "Updated \"${saved.title}\" & recalculated $updatedSets past sets"
+                    details.isNotEmpty() -> "Updated \"${saved.title}\" (${details.joinToString(", ")})"
                     else -> "Updated \"${saved.title}\""
                 }
             }.onFailure { err ->
                 _exerciseStatusBanner.value = err.message ?: "Failed to save exercise."
+            }
+        }
+    }
+
+    fun mergeExercises(sourceId: String, targetId: String) {
+        viewModelScope.launch {
+            exerciseLibraryRepo.mergeExercises(sourceId, targetId).onSuccess { merged ->
+                _selectedExerciseId.value = merged.targetTemplate.id
+                val detailParts = buildList {
+                    add("${merged.migratedSetsCount} sets migrated")
+                    if (merged.updatedRoutinesCount > 0) add("${merged.updatedRoutinesCount} routine(s) updated")
+                }
+                _exerciseStatusBanner.value =
+                    "Merged \"${merged.sourceTitle}\" into \"${merged.targetTemplate.title}\" (${detailParts.joinToString(", ")})."
+            }.onFailure { err ->
+                _exerciseStatusBanner.value = err.message ?: "Failed to merge exercises."
+            }
+        }
+    }
+
+    fun cleanLegacyTonalTitles() {
+        viewModelScope.launch {
+            exerciseLibraryRepo.cleanLegacyTonalTitles().onSuccess { cleaned ->
+                _exerciseStatusBanner.value = if (cleaned.renamedExercisesCount == 0) {
+                    "All Tonal exercise titles are already clean."
+                } else {
+                    "Cleaned ${cleaned.renamedExercisesCount} Tonal title(s) (${cleaned.updatedSetsCount} past sets, ${cleaned.updatedRoutinesCount} routine(s) updated)."
+                }
+            }.onFailure { err ->
+                _exerciseStatusBanner.value = err.message ?: "Failed to clean Tonal titles."
             }
         }
     }
@@ -1711,10 +1764,22 @@ class MainViewModel(
         }
     }
 
-    fun deleteCompletedWorkout(workoutId: String) {
+    fun deleteCompletedWorkout(
+        workoutId: String,
+        deleteLinkedHr: Boolean = false,
+        linkedHrSessionId: String? = null
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
-            dao.deleteWorkoutAndSets(workoutId)
-            _syncBanner.value = "Deleted workout."
+            dao.deleteWorkoutAndSets(
+                workoutId = workoutId,
+                deleteLinkedHr = deleteLinkedHr,
+                linkedHrSessionId = linkedHrSessionId
+            )
+            _syncBanner.value = if (deleteLinkedHr) {
+                "Deleted workout and linked BLE HR recording."
+            } else {
+                "Deleted workout."
+            }
         }
     }
 

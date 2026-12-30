@@ -298,4 +298,63 @@ object ExerciseCatalogClassifier {
             .trim()
             .ifBlank { rawTitle.trim() }
     }
+
+    /**
+     * Strips redundant legacy "Tonal" markers from a Tonal exercise title (e.g.
+     * "Bench Press - Tonal", "Bicep Curl (Tonal)", "Tonal Lat Pulldown") now that
+     * Tonal is tracked as a structured equipment badge. Never returns blank.
+     */
+    fun cleanLegacyTonalTitle(rawTitle: String): String {
+        val cleaned = rawTitle.trim()
+            .replace(Regex("\\s*[-–—]\\s*tonal\\b.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*\\(\\s*tonal\\s*\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^tonal\\s*[-–—:]?\\s+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+tonal$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        return cleaned.ifBlank { rawTitle.trim() }
+    }
+
+    fun hasLegacyTonalSuffix(template: ExerciseTemplateEntity): Boolean {
+        if (template.isArchived) return false
+        if (ExerciseEquipment.fromRaw(template.equipment) != ExerciseEquipment.TONAL) return false
+        val cleaned = cleanLegacyTonalTitle(template.title)
+        return cleaned != template.title.trim()
+    }
+
+    /**
+     * Rewrites all references to [matchTemplateId] inside a routine's stored exercises JSON
+     * to [newTemplateId] and [newTitle], preserving sets, rep ranges, notes, rest timers, and supersets.
+     */
+    fun rewriteRoutineExercisesJson(
+        exercisesJson: String,
+        matchTemplateId: String,
+        matchOldTitle: String?,
+        newTemplateId: String,
+        newTitle: String
+    ): Pair<String, Boolean> {
+        val list = runCatching {
+            json.decodeFromString<List<com.traininghub.app.data.remote.hevy.HevyRoutineExerciseDto>>(exercisesJson)
+        }.getOrNull() ?: return exercisesJson to false
+
+        var changed = false
+        val updated = list.map { ex ->
+            val matchesById = ex.exerciseTemplateId == matchTemplateId
+            val matchesByBlankIdTitle = ex.exerciseTemplateId.isBlank() &&
+                !matchOldTitle.isNullOrBlank() &&
+                ex.title.equals(matchOldTitle, ignoreCase = true)
+            if (matchesById || matchesByBlankIdTitle) {
+                if (ex.exerciseTemplateId != newTemplateId || ex.title != newTitle) {
+                    changed = true
+                    ex.copy(exerciseTemplateId = newTemplateId, title = newTitle)
+                } else {
+                    ex
+                }
+            } else {
+                ex
+            }
+        }
+        if (!changed) return exercisesJson to false
+        return json.encodeToString(updated) to true
+    }
 }

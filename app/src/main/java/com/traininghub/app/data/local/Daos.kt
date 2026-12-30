@@ -46,6 +46,35 @@ interface TrainingDao {
         bodyweightFactor: Double
     ): Int
 
+    @Query(
+        """
+        UPDATE workout_sets
+        SET exerciseTitle = :newTitle
+        WHERE exerciseTemplateId = :templateId
+           OR (exerciseTemplateId IS NULL AND LOWER(exerciseTitle) = LOWER(:oldTitle))
+        """
+    )
+    suspend fun renameExerciseInWorkoutSets(
+        templateId: String,
+        oldTitle: String,
+        newTitle: String
+    ): Int
+
+    @Query(
+        """
+        UPDATE workout_sets
+        SET exerciseTemplateId = :toTemplateId, exerciseTitle = :toTitle
+        WHERE exerciseTemplateId = :fromTemplateId
+           OR (exerciseTemplateId IS NULL AND LOWER(exerciseTitle) = LOWER(:fromTitle))
+        """
+    )
+    suspend fun reassignWorkoutSetsToTemplate(
+        fromTemplateId: String,
+        fromTitle: String,
+        toTemplateId: String,
+        toTitle: String
+    ): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWorkouts(workouts: List<WorkoutEntity>)
 
@@ -78,11 +107,25 @@ interface TrainingDao {
     @Query("UPDATE hr_sessions SET linkedWorkoutId = NULL WHERE linkedWorkoutId = :workoutId")
     suspend fun unlinkHrSessionsForWorkout(workoutId: String)
 
+    @Query("DELETE FROM hr_sessions WHERE linkedWorkoutId = :workoutId")
+    suspend fun deleteHrSessionsForWorkout(workoutId: String)
+
     @Transaction
-    suspend fun deleteWorkoutAndSets(workoutId: String) {
+    suspend fun deleteWorkoutAndSets(
+        workoutId: String,
+        deleteLinkedHr: Boolean = false,
+        linkedHrSessionId: String? = null
+    ) {
         deleteSetsForWorkouts(listOf(workoutId))
         deleteWorkoutById(workoutId)
-        unlinkHrSessionsForWorkout(workoutId)
+        if (deleteLinkedHr) {
+            deleteHrSessionsForWorkout(workoutId)
+            if (!linkedHrSessionId.isNullOrBlank()) {
+                deleteHrSession(linkedHrSessionId)
+            }
+        } else {
+            unlinkHrSessionsForWorkout(workoutId)
+        }
     }
 
     @Query("DELETE FROM workouts")
