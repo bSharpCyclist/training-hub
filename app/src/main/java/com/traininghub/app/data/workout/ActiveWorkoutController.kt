@@ -171,7 +171,7 @@ class ActiveWorkoutController(
                 )
                 val prevByIdx = prevSets.sortedBy { it.setIndex }
 
-                val sets = exDto.sets.mapIndexed { idx, rSet ->
+                val rawSets = exDto.sets.mapIndexed { idx, rSet ->
                     val prev = prevByIdx.getOrNull(idx)
                     val prevW = prev?.weightKg?.takeIf { it > 0.0 }?.let { ActiveWorkoutReducer.roundHalfLb(it * TrainingConfig.LB_PER_KG) }
                     val targetW = rSet.weightKg?.takeIf { it > 0.0 }?.let { ActiveWorkoutReducer.roundHalfLb(it * TrainingConfig.LB_PER_KG) }
@@ -187,12 +187,13 @@ class ActiveWorkoutController(
                         weightLb = targetW ?: prevW,
                         reps = rSet.reps ?: rSet.repRange?.start ?: prev?.reps,
                         durationSeconds = rSet.durationSeconds ?: prev?.durationSeconds,
-                        side = prev?.side ?: if (isUni) (if (idx % 2 == 0) "L" else "R") else null,
+                        side = prev?.side,
                         isCompleted = false
                     )
                 }.ifEmpty {
-                    listOf(ActiveSetItem(side = if (isUni) "L" else null))
+                    listOf(ActiveSetItem())
                 }
+                val sets = ActiveWorkoutReducer.assignUnilateralSides(rawSets, isUni)
 
                 // Combine routine exercise note and template setup note cleanly in Layer 1
                 val layer1Notes = listOfNotNull(
@@ -376,7 +377,7 @@ class ActiveWorkoutController(
         )
         _state.value = nextWithUndo
 
-        if (nextWithUndo.totalPrCount > current.totalPrCount && !current.isEditingCompleted) {
+        if ((outcome.hitNewPr || nextWithUndo.totalPrCount > current.totalPrCount) && !current.isEditingCompleted) {
             audioCues.playPrCue()
         }
 

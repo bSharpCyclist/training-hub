@@ -764,7 +764,11 @@ fun ActiveWorkoutScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Auto-starts when you check off a working set.",
+                            text = if (ex.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE) {
+                                "Auto-starts after both Left and Right working sets are checked off."
+                            } else {
+                                "Auto-starts when you check off a working set."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1234,8 +1238,14 @@ private fun ActiveExerciseCard(
                                 label = exercise.equipmentBadge,
                                 color = equipmentBadgeColor(exercise.equipment)
                             )
+                            val restLabel = if (exercise.restSeconds > 0) {
+                                val suffix = if (exercise.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE) " (after L+R)" else ""
+                                "Rest ${Formatters.mmss(exercise.restSeconds)}$suffix"
+                            } else {
+                                "Rest Off"
+                            }
                             Text(
-                                text = "${exercise.loadBasis.inputHint} · Rest ${if (exercise.restSeconds > 0) Formatters.mmss(exercise.restSeconds) else "Off"}",
+                                text = "${exercise.loadBasis.inputHint} · $restLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1532,7 +1542,7 @@ private fun ActiveSetRow(
                         .clickable { menuExpanded = true }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        val sideTag = if (isUnilateral && !set.side.isNullOrBlank()) set.side else ""
+                        val sideTag = set.side?.takeIf { it.isNotBlank() }.orEmpty()
                         Text(
                             text = if (sideTag.isNotEmpty()) "$badgeLabel$sideTag" else badgeLabel,
                             style = MaterialTheme.typography.labelLarge,
@@ -1559,8 +1569,8 @@ private fun ActiveSetRow(
                             }
                         )
                     }
+                    HorizontalDivider()
                     if (isUnilateral) {
-                        HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Switch Side (${if (set.side == "L") "L → R" else "R → L"})") },
                             onClick = {
@@ -1568,6 +1578,30 @@ private fun ActiveSetRow(
                                 menuExpanded = false
                             }
                         )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Side: Left (L)") },
+                            onClick = {
+                                onUpdateValues(set.weightLb, set.reps, set.durationSeconds, "L")
+                                menuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Side: Right (R)") },
+                            onClick = {
+                                onUpdateValues(set.weightLb, set.reps, set.durationSeconds, "R")
+                                menuExpanded = false
+                            }
+                        )
+                        if (!set.side.isNullOrBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Clear Side Tag") },
+                                onClick = {
+                                    onUpdateValues(set.weightLb, set.reps, set.durationSeconds, null)
+                                    menuExpanded = false
+                                }
+                            )
+                        }
                     }
                     HorizontalDivider()
                     DropdownMenuItem(

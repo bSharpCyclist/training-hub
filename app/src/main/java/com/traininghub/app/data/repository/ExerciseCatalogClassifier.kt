@@ -23,8 +23,14 @@ object ExerciseCatalogClassifier {
         "single arm", "single-arm", "one arm", "one-arm", "1-arm", "1 arm",
         "single leg", "single-leg", "one leg", "one-leg", "1-leg",
         "unilateral", "bulgarian", "split squat", "suitcase", "pallof",
-        "woodchop", "rotational chop", "rotational lift", "concentration curl", "kickback"
+        "woodchop", "rotational chop", "rotational lift", "concentration curl", "kickback",
+        "meadows row", "meadow row", "kroc row", "cossack"
     )
+
+    fun isUnilateralTitle(title: String): Boolean {
+        val lower = title.lowercase()
+        return UNILATERAL_HINTS.any { lower.contains(it) }
+    }
 
     private val FULL_BW_HINTS = listOf(
         "pull up", "pull-up", "pullup", "chin up", "chin-up", "chinup",
