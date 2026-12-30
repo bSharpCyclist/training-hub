@@ -191,7 +191,8 @@ data class WorkoutLogRow(
 data class WorkoutExerciseDetail(
     val title: String,
     val notes: String?,
-    val sets: List<WorkoutSetDetail>
+    val sets: List<WorkoutSetDetail>,
+    val totalVolumeLb: Long = 0L
 )
 
 data class WorkoutSetDetail(

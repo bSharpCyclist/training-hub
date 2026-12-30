@@ -1225,11 +1225,26 @@ private fun ActiveExerciseCard(
                                 onLongClick = if (hasExerciseTemplate) onOpenExerciseSettings else null
                             )
                     ) {
-                        Text(
-                            text = "${index + 1}. ${exercise.title}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${index + 1}. ${exercise.title}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (exercise.totalVolumeLb > 0L) {
+                                Text(
+                                    text = "${Formatters.commaLong(exercise.totalVolumeLb)} lb",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(3.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

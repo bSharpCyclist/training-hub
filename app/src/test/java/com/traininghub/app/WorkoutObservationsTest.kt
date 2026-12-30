@@ -322,4 +322,75 @@ class WorkoutObservationsTest {
         )
         assertEquals("Existing prompt", mergeCoachDictatedText("Existing prompt", "   "))
     }
+
+    @Test
+    fun `per-exercise totalVolumeLb matches completed sets in active edit view and workout summary`() {
+        val state = ActiveWorkoutState(
+            isActive = true,
+            workoutId = "local_wk_ex_vol",
+            title = "Wednesday",
+            startedAtMs = 1_767_000_000_000L,
+            exercises = listOf(
+                ActiveExerciseItem(
+                    exerciseTemplateId = "tpl_dl",
+                    title = "Deadlift (Barbell)",
+                    equipmentBadge = "Barbell",
+                    equipment = ExerciseEquipment.BARBELL,
+                    loadBasis = LoadBasis.TOTAL_LOAD,
+                    sets = listOf(
+                        ActiveSetItem(setType = "warmup", weightLb = 135.0, reps = 5, isCompleted = true),
+                        ActiveSetItem(setType = "normal", weightLb = 315.0, reps = 2, isCompleted = true),
+                        ActiveSetItem(setType = "normal", weightLb = 275.0, reps = 4, isCompleted = true)
+                    )
+                ),
+                ActiveExerciseItem(
+                    exerciseTemplateId = "tpl_bp",
+                    title = "Bench Press (Barbell)",
+                    equipmentBadge = "Barbell",
+                    equipment = ExerciseEquipment.BARBELL,
+                    loadBasis = LoadBasis.TOTAL_LOAD,
+                    sets = listOf(
+                        ActiveSetItem(setType = "normal", weightLb = 215.0, reps = 5, isCompleted = true),
+                        ActiveSetItem(setType = "normal", weightLb = 225.0, reps = 3, isCompleted = true)
+                    )
+                ),
+                ActiveExerciseItem(
+                    exerciseTemplateId = meadowsTemplate.id,
+                    title = meadowsTemplate.title,
+                    equipmentBadge = "Barbell",
+                    equipment = ExerciseEquipment.BARBELL,
+                    loadBasis = LoadBasis.UNILATERAL_SINGLE_SIDE,
+                    sets = listOf(
+                        ActiveSetItem(setType = "normal", weightLb = 50.0, reps = 8, side = "R", isCompleted = true),
+                        ActiveSetItem(setType = "normal", weightLb = 50.0, reps = 8, side = "L", isCompleted = true),
+                        ActiveSetItem(setType = "normal", weightLb = 55.0, reps = 8, side = "R", isCompleted = true),
+                        ActiveSetItem(setType = "normal", weightLb = 55.0, reps = 8, side = "L", isCompleted = true)
+                    )
+                )
+            )
+        )
+
+        val recomputed = ActiveWorkoutReducer.recomputeMetricsAndPrs(state, emptyMap(), bodyweights)
+        // Deadlift: 135*5 + 315*2 + 275*4 = 675 + 630 + 1100 = 2405
+        assertEquals(2405L, recomputed.exercises[0].totalVolumeLb)
+        // Bench: 215*5 + 225*3 = 1075 + 675 = 1750
+        assertEquals(1750L, recomputed.exercises[1].totalVolumeLb)
+        // Meadows Rows: 50*8*2 + 55*8*2 = 800 + 880 = 1680
+        assertEquals(1680L, recomputed.exercises[2].totalVolumeLb)
+        assertEquals(2405L + 1750L + 1680L, recomputed.totalVolumeLb)
+
+        // Verify WorkoutSummary / Dashboard WorkoutLogRow computes identical per-exercise volumes
+        val entities = recomputed.exercises.flatMapIndexed { exIdx, ex ->
+            ex.sets.mapIndexed { sIdx, s ->
+                ActiveWorkoutReducer.toWorkoutSetEntity(recomputed, exIdx, ex, sIdx, s)
+            }
+        }
+        val rows = com.traininghub.app.domain.analytics.TrainingAnalyticsEngine.computeWorkoutLog(
+            sets = entities,
+            sortedBodyweights = bodyweights,
+            liftHr = emptyList()
+        )
+        assertEquals(1, rows.size)
+        assertEquals(listOf(2405L, 1750L, 1680L), rows[0].exercises.map { it.totalVolumeLb })
+    }
 }

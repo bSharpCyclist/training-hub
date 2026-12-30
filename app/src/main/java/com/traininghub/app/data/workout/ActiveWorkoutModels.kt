@@ -57,7 +57,8 @@ data class ActiveExerciseItem(
     val routineNotes: String = "",        // Layer 1: persistent setup/routine cue
     val previousSessionNote: String? = null, // Last completed workout's live note
     val sessionNote: String = "",         // Layer 2: editable live workout note
-    val sets: List<ActiveSetItem> = listOf(ActiveSetItem())
+    val sets: List<ActiveSetItem> = listOf(ActiveSetItem()),
+    val totalVolumeLb: Long = 0L
 )
 
 data class WorkoutPrAchievement(
@@ -761,6 +762,7 @@ object ActiveWorkoutReducer {
         val winnerLocByKeyCategory = mutableMapOf<Pair<String, PrCategory>, Pair<Int, Int>>()
 
         val mutableExerciseSets = state.exercises.map { it.sets.toMutableList() }
+        val perExerciseVol = DoubleArray(state.exercises.size)
 
         state.exercises.forEachIndexed { exIdx, ex ->
             val exKey = ex.exerciseTemplateId.ifBlank { ex.title.lowercase() }
@@ -777,6 +779,7 @@ object ActiveWorkoutReducer {
                     val entity = toWorkoutSetEntity(state, exIdx, ex, sIdx, s)
                     val setVol = TrainingAnalyticsEngine.computeSetVolumeLb(entity, sortedBodyweights)
                     totalVol += setVol
+                    perExerciseVol[exIdx] += setVol
                     val updatedSessionVol = (sessionVolByKey[exKey] ?: 0.0) + setVol
                     sessionVolByKey[exKey] = updatedSessionVol
                     val sessionVolLong = updatedSessionVol.roundToLong()
@@ -834,7 +837,10 @@ object ActiveWorkoutReducer {
         }
 
         val updatedExercises = state.exercises.mapIndexed { exIdx, ex ->
-            ex.copy(sets = mutableExerciseSets[exIdx])
+            ex.copy(
+                sets = mutableExerciseSets[exIdx],
+                totalVolumeLb = perExerciseVol[exIdx].roundToLong()
+            )
         }
         val totalPrs = updatedExercises.sumOf { ex -> ex.sets.sumOf { it.prsHit.size } }
 

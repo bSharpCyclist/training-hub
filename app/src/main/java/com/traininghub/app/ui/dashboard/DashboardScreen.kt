@@ -1573,7 +1573,26 @@ private fun WorkoutLogCard(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(Modifier.height(8.dp))
                     workout.exercises.forEach { ex ->
-                        Text(ex.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = ex.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (ex.totalVolumeLb > 0L) {
+                                Text(
+                                    text = "${Formatters.commaLong(ex.totalVolumeLb)} lb",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         val setsLine = ex.sets.joinToString("  ·  ") { s ->
                             val prefix = buildString {
                                 if (s.setType == "warmup") append("W ")
