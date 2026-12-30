@@ -270,6 +270,46 @@ class WorkoutObservationsTest {
     }
 
     @Test
+    fun `issue 22 - computeWorkingSetDisplayNumbers counts L and R pairs as 1L 1R 2L 2R`() {
+        val rlSets = listOf(
+            ActiveSetItem(setType = "normal", side = "R"),
+            ActiveSetItem(setType = "normal", side = "L"),
+            ActiveSetItem(setType = "normal", side = "R"),
+            ActiveSetItem(setType = "normal", side = "L"),
+            ActiveSetItem(setType = "normal", side = "R"),
+            ActiveSetItem(setType = "normal", side = "L")
+        )
+        assertEquals(
+            listOf(1, 1, 2, 2, 3, 3),
+            ActiveWorkoutReducer.computeWorkingSetDisplayNumbers(rlSets)
+        )
+
+        val warmupAndLr = listOf(
+            ActiveSetItem(setType = "warmup", side = "L"),
+            ActiveSetItem(setType = "warmup", side = "R"),
+            ActiveSetItem(setType = "normal", side = "L"),
+            ActiveSetItem(setType = "normal", side = "R"),
+            ActiveSetItem(setType = "normal", side = "L"),
+            ActiveSetItem(setType = "normal", side = "R")
+        )
+        assertEquals(
+            listOf(null, null, 1, 1, 2, 2),
+            ActiveWorkoutReducer.computeWorkingSetDisplayNumbers(warmupAndLr)
+        )
+
+        val bilateral = listOf(
+            ActiveSetItem(setType = "warmup"),
+            ActiveSetItem(setType = "normal"),
+            ActiveSetItem(setType = "normal"),
+            ActiveSetItem(setType = "normal")
+        )
+        assertEquals(
+            listOf(null, 1, 2, 3),
+            ActiveWorkoutReducer.computeWorkingSetDisplayNumbers(bilateral)
+        )
+    }
+
+    @Test
     fun `issue 20 - mergeCoachDictatedText cleanly appends spoken prompts`() {
         assertEquals("Build a Wednesday routine", mergeCoachDictatedText("", "Build a Wednesday routine"))
         assertEquals(

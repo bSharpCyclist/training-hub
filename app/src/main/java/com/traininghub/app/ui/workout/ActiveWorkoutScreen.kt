@@ -98,6 +98,7 @@ import com.traininghub.app.data.voice.VoiceSessionState
 import com.traininghub.app.data.voice.VoiceTriggerMode
 import com.traininghub.app.data.workout.ActiveExerciseItem
 import com.traininghub.app.data.workout.ActiveSetItem
+import com.traininghub.app.data.workout.ActiveWorkoutReducer
 import com.traininghub.app.data.workout.ActiveWorkoutState
 import com.traininghub.app.data.workout.RestTimerState
 import com.traininghub.app.data.workout.WorkoutCommand
@@ -1422,10 +1423,12 @@ private fun ActiveExerciseCard(
                     Spacer(Modifier.width(44.dp))
                 }
 
-                // Sets list with sequential working-set numbering (W / 1 / 2 / 3 / D / F)
-                var workingNum = 0
+                // Sets list with working-set numbering (W / 1 / 2 / 3 / D / F; per-side 1L, 1R, 2L, 2R for unilateral)
+                val workingNumbers = remember(exercise.sets) {
+                    ActiveWorkoutReducer.computeWorkingSetDisplayNumbers(exercise.sets)
+                }
                 exercise.sets.forEachIndexed { sIdx, set ->
-                    val wNum = if (set.typeIsWarmup()) null else ++workingNum
+                    val wNum = workingNumbers.getOrNull(sIdx)
                     ActiveSetRow(
                         set = set,
                         workingSetNumber = wNum,
@@ -1467,8 +1470,6 @@ private fun ActiveExerciseCard(
         }
     }
 }
-
-private fun ActiveSetItem.typeIsWarmup(): Boolean = setType.equals("warmup", ignoreCase = true)
 
 @Composable
 private fun ActiveSetRow(

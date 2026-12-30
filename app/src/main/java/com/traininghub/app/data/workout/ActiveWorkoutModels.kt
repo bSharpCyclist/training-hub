@@ -672,6 +672,29 @@ object ActiveWorkoutReducer {
         }
     }
 
+    /**
+     * Computes 1-based display numbers for working sets (warm-ups return `null`).
+     * Unilateral sets tagged `"L"` or `"R"` are numbered independently per side so
+     * paired sets render as `1L, 1R, 2L, 2R, 3L, 3R` (or `1R, 1L, 2R, 2L...`),
+     * while untagged bilateral sets remain `1, 2, 3...`.
+     */
+    fun computeWorkingSetDisplayNumbers(sets: List<ActiveSetItem>): List<Int?> {
+        var leftNum = 0
+        var rightNum = 0
+        var bilateralNum = 0
+        return sets.map { s ->
+            if (s.setType.equals("warmup", ignoreCase = true)) {
+                null
+            } else {
+                when {
+                    s.side.equals("L", ignoreCase = true) -> ++leftNum
+                    s.side.equals("R", ignoreCase = true) -> ++rightNum
+                    else -> ++bilateralNum
+                }
+            }
+        }
+    }
+
     fun buildExerciseItemFromTemplate(
         template: ExerciseTemplateEntity,
         previousSets: List<WorkoutSetEntity>,
