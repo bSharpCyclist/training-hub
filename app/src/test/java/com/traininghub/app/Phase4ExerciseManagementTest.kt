@@ -179,4 +179,72 @@ class Phase4ExerciseManagementTest {
         assertEquals("L", uniOutcome.nextState.exercises.first().sets.first().side)
         assertEquals(200L, uniOutcome.nextState.totalVolumeLb)
     }
+
+    @Test
+    fun backfillMissingTemplatesFromSets_restoresOrphanedCustomExercisesWithExactId() {
+        val existing = listOf(
+            ExerciseTemplateEntity(
+                id = "hevy_bench",
+                title = "Bench Press",
+                type = "weight_reps",
+                primaryMuscleGroup = "chest",
+                equipment = ExerciseEquipment.BARBELL.key,
+                isCustom = false
+            )
+        )
+        val sets = listOf(
+            com.traininghub.app.data.local.WorkoutSetEntity(
+                id = "wk1_0_0",
+                workoutId = "wk1",
+                workoutTitle = "Morning workout",
+                startTimeIso = "2026-12-27T14:00:00Z",
+                endTimeIso = "2026-12-27T15:00:00Z",
+                startEpochMs = 1_798_380_000_000L,
+                endEpochMs = 1_798_383_600_000L,
+                exerciseIndex = 0,
+                exerciseTitle = "Bulgarian Split Squat (Trap Bar)",
+                exerciseTemplateId = "hevy_custom_bss_tb",
+                exerciseType = "weight_reps",
+                exerciseNotes = null,
+                setIndex = 0,
+                setType = "normal",
+                weightKg = 25.4,
+                reps = 6,
+                rpe = null,
+                durationSeconds = null,
+                distanceMeters = null
+            ),
+            com.traininghub.app.data.local.WorkoutSetEntity(
+                id = "wk1_1_0",
+                workoutId = "wk1",
+                workoutTitle = "Morning workout",
+                startTimeIso = "2026-12-27T14:00:00Z",
+                endTimeIso = "2026-12-27T15:00:00Z",
+                startEpochMs = 1_798_380_000_000L,
+                endEpochMs = 1_798_383_600_000L,
+                exerciseIndex = 1,
+                exerciseTitle = "Bench Press",
+                exerciseTemplateId = "hevy_bench",
+                exerciseType = "weight_reps",
+                exerciseNotes = null,
+                setIndex = 0,
+                setType = "normal",
+                weightKg = 80.0,
+                reps = 8,
+                rpe = null,
+                durationSeconds = null,
+                distanceMeters = null
+            )
+        )
+
+        val backfilled = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(existing, sets)
+        assertEquals(1, backfilled.size)
+        val bss = backfilled.first()
+        assertEquals("hevy_custom_bss_tb", bss.id)
+        assertEquals("Bulgarian Split Squat (Trap Bar)", bss.title)
+        assertEquals(ExerciseEquipment.TRAP_BAR.key, bss.equipment)
+        assertEquals(56.0, bss.implementWeightLb!!, 0.01)
+        assertEquals(LoadBasis.UNILATERAL_SINGLE_SIDE.key, bss.loadBasis)
+        assertEquals("quadriceps", bss.primaryMuscleGroup)
+    }
 }

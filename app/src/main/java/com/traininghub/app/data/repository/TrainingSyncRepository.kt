@@ -159,9 +159,9 @@ class TrainingSyncRepository(
                     resp.exerciseTemplates.forEach { t ->
                         val prev = existingById[t.id]
                         val entity = if (prev != null) {
-                            // Preserve user's v6 metadata (loadBasis, Tonal attachment, rest timer, notes, archived)
+                            // Preserve user's v6 metadata AND any local renames/cleaned titles
                             prev.copy(
-                                title = t.title,
+                                title = prev.title.ifBlank { t.title },
                                 type = t.type,
                                 isCustom = t.isCustom
                             )
@@ -307,6 +307,14 @@ class TrainingSyncRepository(
                 }
             }
             dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
+            val missingTemplates = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(
+                existingTemplates = dao.getAllExerciseTemplates(),
+                allSets = mergedSets
+            )
+            if (missingTemplates.isNotEmpty()) {
+                dao.upsertExerciseTemplates(missingTemplates)
+                syncedTemplatesCount += missingTemplates.size
+            }
         }
 
         // 4. Routine Folders & Routines

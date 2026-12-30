@@ -82,6 +82,16 @@ class ExerciseLibraryRepository(
             }
         }
 
+        // 1b. Backfill any exercise templates referenced in past workouts that are missing from the library
+        // (e.g., custom exercises created in Hevy after initial template sync).
+        val afterClassify = dao.getAllExerciseTemplates()
+        val allSets = dao.getAllSets()
+        val backfilled = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(afterClassify, allSets)
+        if (backfilled.isNotEmpty()) {
+            dao.upsertExerciseTemplates(backfilled)
+            changes += backfilled.size
+        }
+
         // 2. Seed curated starter exercises (always idempotent; skips IDs & normalized duplicates)
         val refreshedExisting = dao.getAllExerciseTemplates()
         val seedDtos = loadSeedExercises()
