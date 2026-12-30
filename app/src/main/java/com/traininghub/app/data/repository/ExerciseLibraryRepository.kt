@@ -67,19 +67,46 @@ class ExerciseLibraryRepository(
                 dao.upsertExerciseTemplates(classifiedLegacy)
                 changes += classifiedLegacy.size
             }
-        } else if (prevSeedVer < 2) {
-            // Gently upgrade v1 zero-BW core templates (e.g. Hanging Leg/Oblique Raise) to explicit REPS_ONLY
-            val upgradedCore = existing
-                .filter {
-                    (it.source == ExerciseSource.HEVY || it.source == ExerciseSource.SEED) &&
-                        ExerciseCatalogClassifier.inferBodyweightFactor(it.title.lowercase()) == 0.0 &&
-                        (it.loadBasis == LoadBasis.BODYWEIGHT_ONLY.key || it.loadBasis == LoadBasis.BODYWEIGHT_WEIGHTED.key)
+        } else {
+            if (prevSeedVer < 2) {
+                // Gently upgrade v1 zero-BW core templates (e.g. Hanging Leg/Oblique Raise) to explicit REPS_ONLY
+                val upgradedCore = existing
+                    .filter {
+                        (it.source == ExerciseSource.HEVY || it.source == ExerciseSource.SEED) &&
+                            ExerciseCatalogClassifier.inferBodyweightFactor(it.title.lowercase()) == 0.0 &&
+                            (it.loadBasis == LoadBasis.BODYWEIGHT_ONLY.key || it.loadBasis == LoadBasis.BODYWEIGHT_WEIGHTED.key)
+                    }
+                    .map { it.copy(loadBasis = LoadBasis.REPS_ONLY.key, bodyweightFactor = 0.0) }
+                if (upgradedCore.isNotEmpty()) {
+                    dao.upsertExerciseTemplates(upgradedCore)
+                    changes += upgradedCore.size
                 }
-                .map { it.copy(loadBasis = LoadBasis.REPS_ONLY.key, bodyweightFactor = 0.0) }
-            if (upgradedCore.isNotEmpty()) {
-                dao.upsertExerciseTemplates(upgradedCore)
-                changes += upgradedCore.size
             }
+            if (prevSeedVer < 3) {
+                // Gently upgrade newly recognized unilateral movements (e.g., Meadows Rows (Barbell))
+                val latestTemplates = dao.getAllExerciseTemplates()
+                val upgradedUnilateral = latestTemplates
+                    .filter {
+                        (it.source == ExerciseSource.HEVY || it.source == ExerciseSource.SEED) &&
+                            it.loadBasis == LoadBasis.TOTAL_LOAD.key &&
+                            ExerciseCatalogClassifier.isUnilateralTitle(it.title)
+                    }
+                    .map { it.copy(loadBasis = LoadBasis.UNILATERAL_SINGLE_SIDE.key) }
+                if (upgradedUnilateral.isNotEmpty()) {
+                    dao.upsertExerciseTemplates(upgradedUnilateral)
+                    changes += upgradedUnilateral.size
+                }
+            }
+        }
+
+        // 1b. Backfill any exercise templates referenced in past workouts that are missing from the library
+        // (e.g., custom exercises created in Hevy after initial template sync).
+        val afterClassify = dao.getAllExerciseTemplates()
+        val allSets = dao.getAllSets()
+        val backfilled = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(afterClassify, allSets)
+        if (backfilled.isNotEmpty()) {
+            dao.upsertExerciseTemplates(backfilled)
+            changes += backfilled.size
         }
 
         // 2. Seed curated starter exercises (always idempotent; skips IDs & normalized duplicates)
@@ -366,6 +393,6 @@ class ExerciseLibraryRepository(
 
     companion object {
         const val SEED_ASSET_FILE = "seed_exercises.json"
-        const val CURRENT_SEED_VERSION = 2
+        const val CURRENT_SEED_VERSION = 3
     }
 }

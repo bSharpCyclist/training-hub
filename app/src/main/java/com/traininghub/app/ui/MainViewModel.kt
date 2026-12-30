@@ -40,6 +40,9 @@ import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.RoutineRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
+import com.traininghub.app.data.voice.VoiceSessionController
+import com.traininghub.app.data.voice.VoiceSessionState
+import com.traininghub.app.data.voice.VoiceTriggerMode
 import com.traininghub.app.data.workout.ActiveWorkoutController
 import com.traininghub.app.data.workout.ActiveWorkoutState
 import com.traininghub.app.data.workout.CompletedWorkoutSummary
@@ -94,6 +97,7 @@ class MainViewModel(
     private val bleBikeClient: BleBikeClient,
     private val airBikeRecorder: AirBikeRecordingController,
     private val activeWorkoutController: ActiveWorkoutController,
+    private val voiceController: VoiceSessionController,
     private val healthConnectRepo: HealthConnectRepository,
     private val backupRepo: BackupRepository
 ) : ViewModel() {
@@ -110,6 +114,7 @@ class MainViewModel(
     val bleBikeStatus: StateFlow<BleBikeStatusSnapshot> = bleBikeClient.status
     val airBikeRecordingState: StateFlow<AirBikeRecordingState> = airBikeRecorder.state
     val activeWorkoutState: StateFlow<ActiveWorkoutState> = activeWorkoutController.state
+    val voiceState: StateFlow<VoiceSessionState> = voiceController.state
     val lastCompletedWorkoutSummary: StateFlow<CompletedWorkoutSummary?> = activeWorkoutController.lastCompletedSummary
     val healthConnectStatus: StateFlow<HealthConnectStatus> = healthConnectRepo.status
 
@@ -1844,6 +1849,44 @@ class MainViewModel(
         activeWorkoutController.clearCompletedSummary()
     }
 
+    // --- Hands-Free Voice Set Logging (Phase 5 / Issue #4) ---
+
+    fun onVoiceMicTapped() {
+        voiceController.onMicButtonTapped()
+    }
+
+    fun setVoiceTriggerMode(mode: VoiceTriggerMode) {
+        voiceController.setTriggerMode(mode)
+    }
+
+    fun setVoiceReadbackEnabled(enabled: Boolean) {
+        voiceController.setReadbackEnabled(enabled)
+    }
+
+    fun setVoiceGeminiFallbackEnabled(enabled: Boolean) {
+        voiceController.setGeminiFallbackEnabled(enabled)
+    }
+
+    fun setVoiceRequireWakeWordInContinuous(enabled: Boolean) {
+        voiceController.setRequireWakeWordInContinuous(enabled)
+    }
+
+    fun undoLastVoiceAction() {
+        voiceController.undoLastVoiceAction()
+    }
+
+    fun clearVoiceFeedback() {
+        voiceController.clearFeedbackBanner()
+    }
+
+    fun onVoicePermissionGranted(triggerAction: Boolean = false) {
+        // Re-sync BT media session if Bluetooth Earbud mode is selected
+        voiceController.setTriggerMode(voiceController.state.value.triggerMode)
+        if (triggerAction) {
+            voiceController.onMicButtonTapped()
+        }
+    }
+
     fun clearLocalCache() {
         viewModelScope.launch(Dispatchers.IO) {
             dao.clearAllTrainingCache()
@@ -1910,6 +1953,7 @@ class MainViewModel(
         private val bleBikeClient: BleBikeClient,
         private val airBikeRecorder: AirBikeRecordingController,
         private val activeWorkoutController: ActiveWorkoutController,
+        private val voiceController: VoiceSessionController,
         private val healthConnectRepo: HealthConnectRepository,
         private val backupRepo: BackupRepository
     ) : ViewModelProvider.Factory {
@@ -1928,6 +1972,7 @@ class MainViewModel(
                 bleBikeClient = bleBikeClient,
                 airBikeRecorder = airBikeRecorder,
                 activeWorkoutController = activeWorkoutController,
+                voiceController = voiceController,
                 healthConnectRepo = healthConnectRepo,
                 backupRepo = backupRepo
             ) as T

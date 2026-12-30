@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
@@ -93,6 +94,8 @@ import com.traininghub.app.data.healthconnect.HealthConnectAvailability
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.healthconnect.HealthConnectStatus
 import com.traininghub.app.data.local.StravaBikeEntity
+import com.traininghub.app.data.voice.VoiceSessionState
+import com.traininghub.app.data.voice.VoiceTriggerMode
 import com.traininghub.app.ui.BackupUiState
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.SectionCard
@@ -147,6 +150,11 @@ fun SettingsScreen(
     healthConnectStatus: HealthConnectStatus = HealthConnectStatus(),
     isSyncingHealthConnect: Boolean = false,
     backupUiState: BackupUiState = BackupUiState(),
+    voiceState: VoiceSessionState = VoiceSessionState(),
+    onSelectVoiceTriggerMode: (VoiceTriggerMode) -> Unit = {},
+    onToggleVoiceReadback: (Boolean) -> Unit = {},
+    onToggleVoiceGeminiFallback: (Boolean) -> Unit = {},
+    onToggleVoiceWakeWord: (Boolean) -> Unit = {},
     onSaveHevyKey: (String) -> Unit,
     onTestHevy: (String) -> Unit,
     onDisconnectHevy: () -> Unit = {},
@@ -1229,7 +1237,136 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Backup & Restore (Google Drive & Portable Export)
+            // 5. Hands-Free Voice Logging (Phase 5 / Issue #4)
+            item {
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "5. Hands-Free Voice Logging",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Log sets, weights, reps, RPE, and rest timers hands-free during active workouts using fast offline speech parsing + optional Gemini fallback.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    VoiceTriggerMode.entries.forEach { mode ->
+                        val selected = voiceState.triggerMode == mode
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectVoiceTriggerMode(mode) }
+                                .padding(vertical = 3.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { onSelectVoiceTriggerMode(mode) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Spoken TTS confirmation",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Reads back \"Logged 215 by 6\" after each voice command.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = voiceState.readbackEnabled,
+                            onCheckedChange = onToggleVoiceReadback
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Gemini Flash fallback",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (state.geminiApiKey.isNotBlank()) {
+                                    "Uses Gemini when free-form speech isn't matched by the offline parser."
+                                } else {
+                                    "Add a Gemini API key above to enable natural-language fallback."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = voiceState.geminiFallbackEnabled && state.geminiApiKey.isNotBlank(),
+                            enabled = state.geminiApiKey.isNotBlank(),
+                            onCheckedChange = onToggleVoiceGeminiFallback
+                        )
+                    }
+                    if (voiceState.triggerMode == VoiceTriggerMode.CONTINUOUS_HANDS_FREE) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Require wake word in Continuous mode",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Start phrases with \"Log ...\" or \"Hey Hub ...\" to ignore ambient chatter.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = voiceState.requireWakeWordInContinuous,
+                                onCheckedChange = onToggleVoiceWakeWord
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 6. Backup & Restore (Google Drive & Portable Export)
             item {
                 val recordingActive = isHrRecording || isAirBikeRecording
                 val controlsEnabled = !backupUiState.isBusy && !isSyncing && !recordingActive
@@ -1249,7 +1386,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "5. Backup & Restore",
+                            text = "6. Backup & Restore",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
@@ -1344,7 +1481,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Legacy Cloud Sync (Hevy & Strava — Optional, collapsible)
+            // 7. Legacy Cloud Sync (Hevy & Strava — Optional, collapsible)
             item {
                 val hevyConnected = state.hevyApiKey.isNotBlank()
                 val legacyStatusSummary = buildList {
@@ -1361,7 +1498,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "6. Legacy Cloud Sync (Optional)",
+                                text = "7. Legacy Cloud Sync (Optional)",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(

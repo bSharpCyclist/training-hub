@@ -23,8 +23,14 @@ object ExerciseCatalogClassifier {
         "single arm", "single-arm", "one arm", "one-arm", "1-arm", "1 arm",
         "single leg", "single-leg", "one leg", "one-leg", "1-leg",
         "unilateral", "bulgarian", "split squat", "suitcase", "pallof",
-        "woodchop", "rotational chop", "rotational lift", "concentration curl", "kickback"
+        "woodchop", "rotational chop", "rotational lift", "concentration curl", "kickback",
+        "meadows row", "meadow row", "kroc row", "cossack"
     )
+
+    fun isUnilateralTitle(title: String): Boolean {
+        val lower = title.lowercase()
+        return UNILATERAL_HINTS.any { lower.contains(it) }
+    }
 
     private val FULL_BW_HINTS = listOf(
         "pull up", "pull-up", "pullup", "chin up", "chin-up", "chinup",
@@ -356,5 +362,89 @@ object ExerciseCatalogClassifier {
         }
         if (!changed) return exercisesJson to false
         return json.encodeToString(updated) to true
+    }
+
+    /**
+     * Infers a reasonable primary muscle group from an exercise title when backfilling
+     * missing templates from historical `workout_sets` (which do not store muscle group).
+     */
+    fun inferPrimaryMuscleGroup(lowerTitle: String): MuscleGroup = when {
+        lowerTitle.contains("bulgarian") || lowerTitle.contains("split squat") ||
+            lowerTitle.contains("squat") || lowerTitle.contains("lunge") ||
+            lowerTitle.contains("leg press") || lowerTitle.contains("leg extension") ||
+            lowerTitle.contains("step up") || lowerTitle.contains("step-up") -> MuscleGroup.QUADRICEPS
+        lowerTitle.contains("rdl") || lowerTitle.contains("romanian") ||
+            lowerTitle.contains("leg curl") || lowerTitle.contains("hamstring") ||
+            lowerTitle.contains("nordic") || lowerTitle.contains("deadlift") -> MuscleGroup.HAMSTRINGS
+        lowerTitle.contains("hip thrust") || lowerTitle.contains("glute") ||
+            lowerTitle.contains("kickback") && lowerTitle.contains("leg") -> MuscleGroup.GLUTES
+        lowerTitle.contains("calf") || lowerTitle.contains("calves") -> MuscleGroup.CALVES
+        lowerTitle.contains("bench") || lowerTitle.contains("chest") ||
+            lowerTitle.contains("fly") || lowerTitle.contains("push up") ||
+            lowerTitle.contains("push-up") || lowerTitle.contains("pushup") ||
+            lowerTitle.contains("pec") -> MuscleGroup.CHEST
+        lowerTitle.contains("pull up") || lowerTitle.contains("pull-up") ||
+            lowerTitle.contains("pullup") || lowerTitle.contains("chin up") ||
+            lowerTitle.contains("chin-up") || lowerTitle.contains("pulldown") ||
+            lowerTitle.contains("lat ") || lowerTitle.contains("pullover") -> MuscleGroup.LATS
+        lowerTitle.contains("row") || lowerTitle.contains("face pull") ||
+            lowerTitle.contains("reverse fly") || lowerTitle.contains("shrug") -> MuscleGroup.UPPER_BACK
+        lowerTitle.contains("back extension") || lowerTitle.contains("hyperextension") ||
+            lowerTitle.contains("good morning") -> MuscleGroup.LOWER_BACK
+        lowerTitle.contains("bicep") || lowerTitle.contains("hammer curl") ||
+            lowerTitle.contains("preacher") || lowerTitle.contains("concentration curl") ||
+            lowerTitle.contains("curl") -> MuscleGroup.BICEPS
+        lowerTitle.contains("tricep") || lowerTitle.contains("pushdown") ||
+            lowerTitle.contains("skullcrusher") || lowerTitle.contains("skull crusher") ||
+            lowerTitle.contains("dip") -> MuscleGroup.TRICEPS
+        lowerTitle.contains("overhead") || lowerTitle.contains("shoulder") ||
+            lowerTitle.contains("lateral raise") || lowerTitle.contains("front raise") ||
+            lowerTitle.contains("arnold") || lowerTitle.contains("landmine press") ||
+            lowerTitle.contains("military press") || lowerTitle.contains("press") -> MuscleGroup.SHOULDERS
+        lowerTitle.contains("crunch") || lowerTitle.contains("plank") ||
+            lowerTitle.contains("ab ") || lowerTitle.contains("abs") ||
+            lowerTitle.contains("oblique") || lowerTitle.contains("leg raise") ||
+            lowerTitle.contains("knee raise") || lowerTitle.contains("pallof") ||
+            lowerTitle.contains("woodchop") || lowerTitle.contains("russian twist") ||
+            lowerTitle.contains("dead bug") -> MuscleGroup.ABDOMINALS
+        lowerTitle.contains("wrist") || lowerTitle.contains("forearm") ||
+            lowerTitle.contains("farmer") -> MuscleGroup.FOREARMS
+        else -> MuscleGroup.OTHER
+    }
+
+    /**
+     * Synthesizes properly classified [ExerciseTemplateEntity] rows for any `exerciseTemplateId`
+     * referenced in [allSets] that is missing from [existingTemplates] (for example, a custom
+     * exercise created in Hevy after initial template sync). Preserves the exact template ID so
+     * all past sets, PRs, and history link immediately.
+     */
+    fun backfillMissingTemplatesFromSets(
+        existingTemplates: List<ExerciseTemplateEntity>,
+        allSets: List<com.traininghub.app.data.local.WorkoutSetEntity>
+    ): List<ExerciseTemplateEntity> {
+        val existingIds = existingTemplates.map { it.id }.toSet()
+        val missingById = linkedMapOf<String, com.traininghub.app.data.local.WorkoutSetEntity>()
+        for (set in allSets) {
+            val tid = set.exerciseTemplateId?.trim().orEmpty()
+            if (tid.isBlank() || tid in existingIds || tid in missingById) continue
+            if (set.exerciseTitle.isBlank()) continue
+            missingById[tid] = set
+        }
+        return missingById.map { (tid, sampleSet) ->
+            val rawTitle = sampleSet.exerciseTitle.trim()
+            val inferredMuscle = inferPrimaryMuscleGroup(rawTitle.lowercase())
+            val rawType = sampleSet.exerciseType?.takeIf { it.isNotBlank() } ?: "weight_reps"
+            classifyLegacyTemplate(
+                ExerciseTemplateEntity(
+                    id = tid,
+                    title = rawTitle,
+                    type = rawType,
+                    primaryMuscleGroup = inferredMuscle.key,
+                    equipment = ExerciseEquipment.OTHER.key,
+                    isCustom = true,
+                    source = if (tid.startsWith("local_")) ExerciseSource.LOCAL else ExerciseSource.HEVY
+                )
+            )
+        }
     }
 }

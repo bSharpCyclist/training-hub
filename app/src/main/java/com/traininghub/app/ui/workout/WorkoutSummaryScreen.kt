@@ -204,7 +204,26 @@ fun WorkoutSummaryScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         w.exercises.forEach { ex ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(ex.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = ex.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (ex.totalVolumeLb > 0L) {
+                                        Text(
+                                            text = "${Formatters.commaLong(ex.totalVolumeLb)} lb",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                                 val setsLine = ex.sets.joinToString("  ·  ") { s ->
                                     val pfx = buildString {
                                         if (s.setType == "warmup") append("W ")

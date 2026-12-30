@@ -1,5 +1,9 @@
 package com.traininghub.app.ui.workout
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -81,15 +85,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.local.ExerciseTemplateEntity
+import com.traininghub.app.data.voice.VoiceSessionState
+import com.traininghub.app.data.voice.VoiceTriggerMode
 import com.traininghub.app.data.workout.ActiveExerciseItem
 import com.traininghub.app.data.workout.ActiveSetItem
+import com.traininghub.app.data.workout.ActiveWorkoutReducer
 import com.traininghub.app.data.workout.ActiveWorkoutState
 import com.traininghub.app.data.workout.RestTimerState
 import com.traininghub.app.data.workout.WorkoutCommand
@@ -114,6 +123,8 @@ import com.traininghub.app.ui.theme.ChartPalette
 fun ActiveWorkoutScreen(
     state: ActiveWorkoutState,
     hrRecordingState: HrRecordingState,
+    voiceState: VoiceSessionState = VoiceSessionState(),
+    hasGeminiKey: Boolean = false,
     hasSavedHrDevice: Boolean,
     userMaxHrBpm: Int,
     templates: List<ExerciseTemplateEntity>,
@@ -124,6 +135,14 @@ fun ActiveWorkoutScreen(
     onMinimize: () -> Unit,
     onDispatch: (WorkoutCommand) -> Unit,
     onToggleHrRecording: () -> Unit,
+    onVoiceMicTap: () -> Unit = {},
+    onVoicePermissionGranted: (triggerMicAfter: Boolean) -> Unit = {},
+    onSelectVoiceTriggerMode: (VoiceTriggerMode) -> Unit = {},
+    onToggleVoiceReadback: (Boolean) -> Unit = {},
+    onToggleVoiceGeminiFallback: (Boolean) -> Unit = {},
+    onToggleVoiceWakeWord: (Boolean) -> Unit = {},
+    onUndoVoiceAction: () -> Unit = {},
+    onDismissVoiceBanner: () -> Unit = {},
     onAddExercise: (ExerciseTemplateEntity) -> Unit,
     onSwapExercise: (Int, ExerciseTemplateEntity) -> Unit,
     onSaveExerciseSettings: (
@@ -156,14 +175,38 @@ fun ActiveWorkoutScreen(
     onFinishWorkout: (title: String, notes: String, updateRoutine: Boolean, shareHealthConnect: Boolean) -> Unit,
     onDiscardWorkout: () -> Unit
 ) {
+    val context = LocalContext.current
     var showFinishDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showVoiceSettingsDialog by remember { mutableStateOf(false) }
+    var pendingMicTriggerAfterGrant by remember { mutableStateOf(false) }
     var pickerTargetIndex by remember { mutableStateOf<Int?>(null) } // -1 = add, >=0 = swap
     var createExerciseTargetIndex by remember { mutableStateOf<Int?>(null) }
     var rpePickerTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var restEditorExerciseIndex by remember { mutableStateOf<Int?>(null) }
     var editingExerciseTemplate by remember { mutableStateOf<ExerciseTemplateEntity?>(null) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val shouldTrigger = pendingMicTriggerAfterGrant
+        pendingMicTriggerAfterGrant = false
+        if (granted) {
+            onVoicePermissionGranted(shouldTrigger)
+        }
+    }
+
+    fun requestAudioAndRun(triggerMicAfter: Boolean, action: () -> Unit) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            action()
+        } else {
+            pendingMicTriggerAfterGrant = triggerMicAfter
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     val templateById = remember(templates) { templates.associateBy { it.id } }
 
@@ -215,6 +258,18 @@ fun ActiveWorkoutScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (!state.isEditingCompleted) {
+                VoiceLoggingBottomDock(
+                    voiceState = voiceState,
+                    focusedExerciseTitle = state.exercises.getOrNull(state.focusedExerciseIndex)?.title,
+                    onMicTap = { requestAudioAndRun(triggerMicAfter = true) { onVoiceMicTap() } },
+                    onOpenVoiceSettings = { showVoiceSettingsDialog = true },
+                    onUndoVoiceAction = onUndoVoiceAction,
+                    onDismissBanner = onDismissVoiceBanner
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -710,7 +765,11 @@ fun ActiveWorkoutScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Auto-starts when you check off a working set.",
+                            text = if (ex.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE) {
+                                "Auto-starts after both Left and Right working sets are checked off."
+                            } else {
+                                "Auto-starts when you check off a working set."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -874,6 +933,26 @@ fun ActiveWorkoutScreen(
                 )
                 editingExerciseTemplate = null
             }
+        )
+    }
+
+    if (showVoiceSettingsDialog) {
+        VoiceSettingsAndGuideDialog(
+            voiceState = voiceState,
+            hasGeminiKey = hasGeminiKey,
+            onSelectTriggerMode = { mode ->
+                if (mode == VoiceTriggerMode.BLUETOOTH_BUTTON || mode == VoiceTriggerMode.CONTINUOUS_HANDS_FREE) {
+                    requestAudioAndRun(triggerMicAfter = false) {
+                        onSelectVoiceTriggerMode(mode)
+                    }
+                } else {
+                    onSelectVoiceTriggerMode(mode)
+                }
+            },
+            onToggleReadback = onToggleVoiceReadback,
+            onToggleGeminiFallback = onToggleVoiceGeminiFallback,
+            onToggleWakeWord = onToggleVoiceWakeWord,
+            onDismiss = { showVoiceSettingsDialog = false }
         )
     }
 }
@@ -1146,11 +1225,26 @@ private fun ActiveExerciseCard(
                                 onLongClick = if (hasExerciseTemplate) onOpenExerciseSettings else null
                             )
                     ) {
-                        Text(
-                            text = "${index + 1}. ${exercise.title}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${index + 1}. ${exercise.title}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (exercise.totalVolumeLb > 0L) {
+                                Text(
+                                    text = "${Formatters.commaLong(exercise.totalVolumeLb)} lb",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(3.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1160,8 +1254,14 @@ private fun ActiveExerciseCard(
                                 label = exercise.equipmentBadge,
                                 color = equipmentBadgeColor(exercise.equipment)
                             )
+                            val restLabel = if (exercise.restSeconds > 0) {
+                                val suffix = if (exercise.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE) " (after L+R)" else ""
+                                "Rest ${Formatters.mmss(exercise.restSeconds)}$suffix"
+                            } else {
+                                "Rest Off"
+                            }
                             Text(
-                                text = "${exercise.loadBasis.inputHint} · Rest ${if (exercise.restSeconds > 0) Formatters.mmss(exercise.restSeconds) else "Off"}",
+                                text = "${exercise.loadBasis.inputHint} · $restLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1338,10 +1438,12 @@ private fun ActiveExerciseCard(
                     Spacer(Modifier.width(44.dp))
                 }
 
-                // Sets list with sequential working-set numbering (W / 1 / 2 / 3 / D / F)
-                var workingNum = 0
+                // Sets list with working-set numbering (W / 1 / 2 / 3 / D / F; per-side 1L, 1R, 2L, 2R for unilateral)
+                val workingNumbers = remember(exercise.sets) {
+                    ActiveWorkoutReducer.computeWorkingSetDisplayNumbers(exercise.sets)
+                }
                 exercise.sets.forEachIndexed { sIdx, set ->
-                    val wNum = if (set.typeIsWarmup()) null else ++workingNum
+                    val wNum = workingNumbers.getOrNull(sIdx)
                     ActiveSetRow(
                         set = set,
                         workingSetNumber = wNum,
@@ -1383,8 +1485,6 @@ private fun ActiveExerciseCard(
         }
     }
 }
-
-private fun ActiveSetItem.typeIsWarmup(): Boolean = setType.equals("warmup", ignoreCase = true)
 
 @Composable
 private fun ActiveSetRow(
@@ -1458,7 +1558,7 @@ private fun ActiveSetRow(
                         .clickable { menuExpanded = true }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        val sideTag = if (isUnilateral && !set.side.isNullOrBlank()) set.side else ""
+                        val sideTag = set.side?.takeIf { it.isNotBlank() }.orEmpty()
                         Text(
                             text = if (sideTag.isNotEmpty()) "$badgeLabel$sideTag" else badgeLabel,
                             style = MaterialTheme.typography.labelLarge,
@@ -1485,8 +1585,8 @@ private fun ActiveSetRow(
                             }
                         )
                     }
+                    HorizontalDivider()
                     if (isUnilateral) {
-                        HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Switch Side (${if (set.side == "L") "L → R" else "R → L"})") },
                             onClick = {
@@ -1494,6 +1594,30 @@ private fun ActiveSetRow(
                                 menuExpanded = false
                             }
                         )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Side: Left (L)") },
+                            onClick = {
+                                onUpdateValues(set.weightLb, set.reps, set.durationSeconds, "L")
+                                menuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Side: Right (R)") },
+                            onClick = {
+                                onUpdateValues(set.weightLb, set.reps, set.durationSeconds, "R")
+                                menuExpanded = false
+                            }
+                        )
+                        if (!set.side.isNullOrBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Clear Side Tag") },
+                                onClick = {
+                                    onUpdateValues(set.weightLb, set.reps, set.durationSeconds, null)
+                                    menuExpanded = false
+                                }
+                            )
+                        }
                     }
                     HorizontalDivider()
                     DropdownMenuItem(

@@ -844,6 +844,9 @@ object TrainingAnalyticsEngine {
                     .sortedBy { it.key }
                     .map { (_, exSets) ->
                         val sorted = exSets.sortedBy { it.setIndex }
+                        val exVolLb = sorted
+                            .sumOf { computeSetVolumeLb(it, sortedBodyweights, zoneId) }
+                            .roundToLong()
                         WorkoutExerciseDetail(
                             title = sorted.first().exerciseTitle,
                             notes = sorted.first().exerciseNotes,
@@ -857,7 +860,8 @@ object TrainingAnalyticsEngine {
                                     side = st.side,
                                     completedAtEpochMs = st.completedAtEpochMs
                                 )
-                            }
+                            },
+                            totalVolumeLb = exVolLb
                         )
                     }
 

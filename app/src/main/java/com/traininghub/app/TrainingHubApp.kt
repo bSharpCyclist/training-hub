@@ -15,6 +15,8 @@ import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.RoutineRepository
 import com.traininghub.app.data.repository.TrainingSyncRepository
+import com.traininghub.app.data.voice.VoiceGeminiFallbackParser
+import com.traininghub.app.data.voice.VoiceSessionController
 import com.traininghub.app.data.workout.ActiveWorkoutController
 
 class TrainingHubApp : Application() {
@@ -41,6 +43,8 @@ class TrainingHubApp : Application() {
     lateinit var airBikeRecordingController: AirBikeRecordingController
         private set
     lateinit var activeWorkoutController: ActiveWorkoutController
+        private set
+    lateinit var voiceSessionController: VoiceSessionController
         private set
     lateinit var healthConnectRepository: HealthConnectRepository
         private set
@@ -102,6 +106,16 @@ class TrainingHubApp : Application() {
             airBikeRecorder = airBikeRecordingController,
             routineRepository = routineRepository
         ).also { it.recoverInProgressWorkout() }
+        val voiceGeminiParser = VoiceGeminiFallbackParser(
+            geminiApi = geminiApi,
+            credentials = credentials
+        )
+        voiceSessionController = VoiceSessionController(
+            context = this,
+            credentials = credentials,
+            activeWorkoutController = activeWorkoutController,
+            geminiFallbackParser = voiceGeminiParser
+        )
         healthConnectRepository = HealthConnectRepository(
             context = this,
             dao = database.trainingDao(),

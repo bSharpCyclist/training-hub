@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
             bleBikeClient = app.bleBikeClient,
             airBikeRecorder = app.airBikeRecordingController,
             activeWorkoutController = app.activeWorkoutController,
+            voiceController = app.voiceSessionController,
             healthConnectRepo = app.healthConnectRepository,
             backupRepo = app.backupRepository
         )
@@ -261,6 +262,7 @@ private fun TrainingHubRoot(
     val bleBikeStatus by viewModel.bleBikeStatus.collectAsState()
     val airBikeRecordingState by viewModel.airBikeRecordingState.collectAsState()
     val activeWorkoutState by viewModel.activeWorkoutState.collectAsState()
+    val voiceState by viewModel.voiceState.collectAsState()
     val lastCompletedWorkoutSummary by viewModel.lastCompletedWorkoutSummary.collectAsState()
     val workoutError by viewModel.workoutError.collectAsState()
     val healthConnectStatus by viewModel.healthConnectStatus.collectAsState()
@@ -674,6 +676,8 @@ private fun TrainingHubRoot(
                     ActiveWorkoutScreen(
                         state = activeWorkoutState,
                         hrRecordingState = hrRecordingState,
+                        voiceState = voiceState,
+                        hasGeminiKey = settingsState.geminiApiKey.isNotBlank(),
                         hasSavedHrDevice = settingsState.savedHrDeviceAddress.isNotBlank(),
                         userMaxHrBpm = settingsState.userMaxHrBpm,
                         templates = templates,
@@ -684,6 +688,14 @@ private fun TrainingHubRoot(
                         onMinimize = { navController.popBackStack() },
                         onDispatch = { cmd -> viewModel.dispatchWorkoutCommand(cmd) },
                         onToggleHrRecording = { viewModel.toggleWorkoutHrRecording() },
+                        onVoiceMicTap = { viewModel.onVoiceMicTapped() },
+                        onVoicePermissionGranted = { trigger -> viewModel.onVoicePermissionGranted(trigger) },
+                        onSelectVoiceTriggerMode = { mode -> viewModel.setVoiceTriggerMode(mode) },
+                        onToggleVoiceReadback = { viewModel.setVoiceReadbackEnabled(it) },
+                        onToggleVoiceGeminiFallback = { viewModel.setVoiceGeminiFallbackEnabled(it) },
+                        onToggleVoiceWakeWord = { viewModel.setVoiceRequireWakeWordInContinuous(it) },
+                        onUndoVoiceAction = { viewModel.undoLastVoiceAction() },
+                        onDismissVoiceBanner = { viewModel.clearVoiceFeedback() },
                         onAddExercise = { tpl -> viewModel.addExerciseToActiveWorkout(tpl) },
                         onSwapExercise = { idx, tpl -> viewModel.swapExerciseInActiveWorkout(idx, tpl) },
                         onSaveExerciseSettings = { id, title, eq, att, variant, muscle, basis, bwFactor, barLb, restSec, notes, applyToPast ->
@@ -884,6 +896,11 @@ private fun TrainingHubRoot(
                         healthConnectStatus = healthConnectStatus,
                         isSyncingHealthConnect = isSyncingHealthConnect,
                         backupUiState = backupUiState,
+                        voiceState = voiceState,
+                        onSelectVoiceTriggerMode = { viewModel.setVoiceTriggerMode(it) },
+                        onToggleVoiceReadback = { viewModel.setVoiceReadbackEnabled(it) },
+                        onToggleVoiceGeminiFallback = { viewModel.setVoiceGeminiFallbackEnabled(it) },
+                        onToggleVoiceWakeWord = { viewModel.setVoiceRequireWakeWordInContinuous(it) },
                         onSaveHevyKey = { viewModel.saveHevyKey(it) },
                         onTestHevy = { viewModel.testHevyKey(it) },
                         onDisconnectHevy = { viewModel.disconnectHevy() },

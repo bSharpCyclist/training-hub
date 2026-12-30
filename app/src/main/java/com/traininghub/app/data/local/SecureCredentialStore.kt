@@ -273,6 +273,23 @@ class SecureCredentialStore(context: Context) {
         get() = prefs.getInt(KEY_EXERCISE_CATALOG_SEED_VERSION, 0)
         set(value) = prefs.edit().putInt(KEY_EXERCISE_CATALOG_SEED_VERSION, value).apply()
 
+    // --- Hands-Free Voice Logging (Phase 5 / Issue #4) ---
+    var voiceTriggerMode: String
+        get() = prefs.getString(KEY_VOICE_TRIGGER_MODE, "TAP_TO_TALK") ?: "TAP_TO_TALK"
+        set(value) = prefs.edit().putString(KEY_VOICE_TRIGGER_MODE, value).apply()
+
+    var voiceReadbackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_READBACK_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_READBACK_ENABLED, value).apply()
+
+    var voiceGeminiFallbackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_GEMINI_FALLBACK, true)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_GEMINI_FALLBACK, value).apply()
+
+    var voiceRequireWakeWordInContinuous: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_REQUIRE_WAKE_WORD, false)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_REQUIRE_WAKE_WORD, value).apply()
+
     fun exportPreferencesSnapshot(): com.traininghub.app.data.backup.BackupPreferencesSnapshot =
         com.traininghub.app.data.backup.BackupPreferencesSnapshot(
             stravaAthleteName = stravaAthleteName,
@@ -434,5 +451,9 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_LAST_BACKUP_MS = "last_backup_ms"
         private const val KEY_LAST_BACKUP_SUMMARY = "last_backup_summary"
         private const val KEY_EXERCISE_CATALOG_SEED_VERSION = "exercise_catalog_seed_version"
+        private const val KEY_VOICE_TRIGGER_MODE = "voice_trigger_mode"
+        private const val KEY_VOICE_READBACK_ENABLED = "voice_readback_enabled"
+        private const val KEY_VOICE_GEMINI_FALLBACK = "voice_gemini_fallback"
+        private const val KEY_VOICE_REQUIRE_WAKE_WORD = "voice_require_wake_word"
     }
 }

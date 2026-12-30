@@ -17,6 +17,7 @@ import com.traininghub.app.domain.model.equipmentEnum
 import com.traininghub.app.domain.model.loadBasisEnum
 import java.util.UUID
 import kotlin.math.round
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 data class RestTimerState(
@@ -56,7 +57,8 @@ data class ActiveExerciseItem(
     val routineNotes: String = "",        // Layer 1: persistent setup/routine cue
     val previousSessionNote: String? = null, // Last completed workout's live note
     val sessionNote: String = "",         // Layer 2: editable live workout note
-    val sets: List<ActiveSetItem> = listOf(ActiveSetItem())
+    val sets: List<ActiveSetItem> = listOf(ActiveSetItem()),
+    val totalVolumeLb: Long = 0L
 )
 
 data class WorkoutPrAchievement(
@@ -130,6 +132,11 @@ sealed interface WorkoutCommand {
         val reps: Int? = null,
         val rpe: Double? = null,
         val side: String? = null,
+        val durationSeconds: Int? = null,
+        val setType: String? = null,
+        val exerciseIndex: Int? = null,
+        val setIndex: Int? = null,
+        val useSameWeight: Boolean = false,
         val nowMs: Long = System.currentTimeMillis()
     ) : WorkoutCommand
     data class AddSet(val exerciseIndex: Int) : WorkoutCommand
@@ -164,7 +171,8 @@ data class ReducerOutcome(
     val undoLabel: String? = null,
     val startRestSeconds: Int? = null,
     val restExerciseTitle: String? = null,
-    val shouldCheckpoint: Boolean = false
+    val shouldCheckpoint: Boolean = false,
+    val hitNewPr: Boolean = false
 )
 
 /**
@@ -275,16 +283,18 @@ object ActiveWorkoutReducer {
                     prBaselineByTemplateId,
                     sortedBodyweights
                 )
-                val newSetPrs = recomputed.exercises[command.exerciseIndex].sets[command.setIndex].prsHit
+                val updatedEx = recomputed.exercises[command.exerciseIndex]
+                val updatedCompletedSet = updatedEx.sets[command.setIndex]
+                val newSetPrs = updatedCompletedSet.prsHit
                 val prBanner = if (nowCompleting && newSetPrs.isNotEmpty()) {
                     "New PR on ${ex.title}: ${newSetPrs.joinToString(" + ") { it.label }}!"
                 } else {
                     recomputed.lastPrBanner
                 }
 
-                // Auto-start rest timer on completed working sets (only in live mode, not when editing past workout)
-                val shouldStartRest = nowCompleting && !state.isEditingCompleted &&
-                    ex.restSeconds > 0 && updatedSet.setType != "warmup"
+                // Auto-start rest timer on completed working sets (for unilateral exercises, wait until L+R pair finishes)
+                val shouldStartRest = nowCompleting &&
+                    shouldAutoStartRestTimer(updatedEx, updatedCompletedSet, state.isEditingCompleted)
 
                 ReducerOutcome(
                     nextState = recomputed.copy(lastPrBanner = prBanner),
@@ -292,49 +302,103 @@ object ActiveWorkoutReducer {
                     undoLabel = if (nowCompleting) "Completed ${ex.title} set" else "Unchecked ${ex.title} set",
                     startRestSeconds = if (shouldStartRest) ex.restSeconds else null,
                     restExerciseTitle = if (shouldStartRest) ex.title else null,
-                    shouldCheckpoint = true
+                    shouldCheckpoint = true,
+                    hitNewPr = nowCompleting && newSetPrs.isNotEmpty()
                 )
             }
 
             is WorkoutCommand.LogNextSet -> {
                 if (state.exercises.isEmpty()) return ReducerOutcome(state)
-                val exIdx = state.focusedExerciseIndex.coerceIn(0, state.exercises.lastIndex)
+                val exIdx = (command.exerciseIndex ?: state.focusedExerciseIndex)
+                    .coerceIn(0, state.exercises.lastIndex)
                 val ex = state.exercises[exIdx]
-                val nextIncompleteIdx = ex.sets.indexOfFirst { !it.isCompleted }
                 val workingState: ActiveWorkoutState
                 val targetSetIdx: Int
-                if (nextIncompleteIdx >= 0) {
-                    workingState = state
-                    targetSetIdx = nextIncompleteIdx
+                val explicitSet = command.setIndex
+                if (explicitSet != null && explicitSet >= 0) {
+                    if (explicitSet in ex.sets.indices) {
+                        workingState = state
+                        targetSetIdx = explicitSet
+                    } else {
+                        // Append sets up to the requested 0-based index (capped at +3 to avoid runaway spoken numbers)
+                        val setsToAdd = (explicitSet - ex.sets.lastIndex).coerceAtMost(3)
+                        var s = state
+                        repeat(setsToAdd) {
+                            s = reduce(s, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights).nextState
+                        }
+                        workingState = s
+                        targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                    }
                 } else {
-                    // Auto-append a new set if all existing sets are already completed
-                    val addedOutcome = reduce(state, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights)
-                    workingState = addedOutcome.nextState
-                    targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                    val nextIncompleteIdx = ex.sets.indexOfFirst { !it.isCompleted }
+                    if (nextIncompleteIdx >= 0) {
+                        workingState = state
+                        targetSetIdx = nextIncompleteIdx
+                    } else {
+                        val addedOutcome = reduce(state, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights)
+                        workingState = addedOutcome.nextState
+                        targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                    }
                 }
-                val curSet = workingState.exercises[exIdx].sets[targetSetIdx]
+
+                val curEx = workingState.exercises[exIdx]
+                val curSet = curEx.sets[targetSetIdx]
+                val lastCompletedWeight = curEx.sets.lastOrNull { it.isCompleted && it.weightLb != null }?.weightLb
+                val resolvedWeight = when {
+                    command.weightLb != null -> command.weightLb
+                    command.useSameWeight -> lastCompletedWeight ?: curSet.weightLb ?: curSet.previousWeightLb
+                    else -> curSet.weightLb ?: curSet.previousWeightLb ?: lastCompletedWeight
+                }
+                val resolvedReps = command.reps ?: curSet.reps ?: curSet.previousReps
+                val resolvedDuration = command.durationSeconds ?: curSet.durationSeconds
+                val resolvedSide = command.side ?: curSet.side
+                val resolvedType = command.setType ?: curSet.setType
+                val wasAlreadyCompleted = curSet.isCompleted
+
                 val updated = curSet.copy(
-                    weightLb = command.weightLb ?: curSet.weightLb ?: curSet.previousWeightLb,
-                    reps = command.reps ?: curSet.reps ?: curSet.previousReps,
+                    setType = resolvedType,
+                    weightLb = resolvedWeight,
+                    reps = resolvedReps,
                     rpe = command.rpe ?: curSet.rpe,
-                    side = command.side ?: curSet.side
+                    durationSeconds = resolvedDuration,
+                    side = resolvedSide,
+                    isCompleted = true,
+                    completedAtEpochMs = curSet.completedAtEpochMs ?: command.nowMs
                 )
-                val withValues = workingState.copy(
-                    exercises = replaceSet(workingState.exercises, exIdx, targetSetIdx, updated)
+                val nextExercises = replaceSet(workingState.exercises, exIdx, targetSetIdx, updated)
+                val recomputed = recomputeMetricsAndPrs(
+                    workingState.copy(exercises = nextExercises, focusedExerciseIndex = exIdx),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
                 )
-                reduce(
-                    state = withValues,
-                    command = WorkoutCommand.ToggleSetCompleted(exIdx, targetSetIdx, command.nowMs),
-                    prBaselineByTemplateId = prBaselineByTemplateId,
-                    sortedBodyweights = sortedBodyweights
+                val updatedEx = recomputed.exercises[exIdx]
+                val updatedCompletedSet = updatedEx.sets[targetSetIdx]
+                val newSetPrs = updatedCompletedSet.prsHit
+                val prBanner = if (newSetPrs.isNotEmpty()) {
+                    "New PR on ${curEx.title}: ${newSetPrs.joinToString(" + ") { it.label }}!"
+                } else {
+                    recomputed.lastPrBanner
+                }
+                val shouldStartRest = !wasAlreadyCompleted &&
+                    shouldAutoStartRestTimer(updatedEx, updatedCompletedSet, state.isEditingCompleted)
+
+                ReducerOutcome(
+                    nextState = recomputed.copy(lastPrBanner = prBanner),
+                    recordUndoSnapshot = true,
+                    undoLabel = "Voice logged ${curEx.title} set ${targetSetIdx + 1}",
+                    startRestSeconds = if (shouldStartRest) curEx.restSeconds else null,
+                    restExerciseTitle = if (shouldStartRest) curEx.title else null,
+                    shouldCheckpoint = true,
+                    hitNewPr = newSetPrs.isNotEmpty()
                 )
             }
 
             is WorkoutCommand.AddSet -> {
                 val ex = state.exercises.getOrNull(command.exerciseIndex) ?: return ReducerOutcome(state)
                 val last = ex.sets.lastOrNull()
+                val lastWorking = ex.sets.lastOrNull { !it.setType.equals("warmup", ignoreCase = true) }
                 val nextSide = if (ex.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE) {
-                    when (last?.side) {
+                    when (lastWorking?.side) {
                         "L" -> "R"
                         "R" -> "L"
                         else -> "L"
@@ -485,13 +549,7 @@ object ActiveWorkoutReducer {
                         changed = true
                         val newBasis = tpl.loadBasisEnum()
                         val isUni = newBasis == LoadBasis.UNILATERAL_SINGLE_SIDE
-                        val updatedSets = ex.sets.mapIndexed { idx, s ->
-                            when {
-                                isUni && s.side.isNullOrBlank() -> s.copy(side = if (idx % 2 == 0) "L" else "R")
-                                !isUni && !s.side.isNullOrBlank() -> s.copy(side = null)
-                                else -> s
-                            }
-                        }
+                        val updatedSets = assignUnilateralSides(ex.sets, isUni)
                         ex.copy(
                             title = tpl.title,
                             equipmentBadge = tpl.equipmentBadgeLabel(),
@@ -558,6 +616,86 @@ object ActiveWorkoutReducer {
         }
     }
 
+    /**
+     * Determines whether completing [completedSet] on [exercise] should auto-start the rest timer.
+     *
+     * For bilateral exercises, rest starts after every completed working set.
+     * For unilateral exercises (or sets explicitly tagged with L/R), rest only starts once
+     * both Left and Right sides of the pair are complete (`completedL == completedR`),
+     * so there is no unwanted rest timer between alternating arms/legs.
+     */
+    fun shouldAutoStartRestTimer(
+        exercise: ActiveExerciseItem,
+        completedSet: ActiveSetItem,
+        isEditingCompleted: Boolean
+    ): Boolean {
+        if (isEditingCompleted || exercise.restSeconds <= 0) return false
+        if (completedSet.setType.equals("warmup", ignoreCase = true)) return false
+
+        val isUnilateral = exercise.loadBasis == LoadBasis.UNILATERAL_SINGLE_SIDE ||
+            !completedSet.side.isNullOrBlank()
+        if (!isUnilateral) return true
+
+        val completedWorking = exercise.sets.filter {
+            it.isCompleted && !it.setType.equals("warmup", ignoreCase = true)
+        }
+        val completedL = completedWorking.count { it.side.equals("L", ignoreCase = true) }
+        val completedR = completedWorking.count { it.side.equals("R", ignoreCase = true) }
+        return if (completedL + completedR > 0) {
+            completedL == completedR
+        } else {
+            completedWorking.size % 2 == 0
+        }
+    }
+
+    /**
+     * Assigns alternating `"L"` / `"R"` side tags for unilateral exercises independently
+     * across warm-up sets and working sets so working sets always start on `"L"` and pair cleanly,
+     * and clears side tags when switched back to a bilateral load basis.
+     */
+    fun assignUnilateralSides(
+        sets: List<ActiveSetItem>,
+        isUnilateral: Boolean
+    ): List<ActiveSetItem> {
+        if (!isUnilateral) {
+            return sets.map { if (!it.side.isNullOrBlank()) it.copy(side = null) else it }
+        }
+        var warmupCounter = 0
+        var workingCounter = 0
+        return sets.map { s ->
+            val isWarmup = s.setType.equals("warmup", ignoreCase = true)
+            val fallbackSide = if (isWarmup) {
+                if (warmupCounter++ % 2 == 0) "L" else "R"
+            } else {
+                if (workingCounter++ % 2 == 0) "L" else "R"
+            }
+            if (s.side.isNullOrBlank()) s.copy(side = fallbackSide) else s
+        }
+    }
+
+    /**
+     * Computes 1-based display numbers for working sets (warm-ups return `null`).
+     * Unilateral sets tagged `"L"` or `"R"` are numbered independently per side so
+     * paired sets render as `1L, 1R, 2L, 2R, 3L, 3R` (or `1R, 1L, 2R, 2L...`),
+     * while untagged bilateral sets remain `1, 2, 3...`.
+     */
+    fun computeWorkingSetDisplayNumbers(sets: List<ActiveSetItem>): List<Int?> {
+        var leftNum = 0
+        var rightNum = 0
+        var bilateralNum = 0
+        return sets.map { s ->
+            if (s.setType.equals("warmup", ignoreCase = true)) {
+                null
+            } else {
+                when {
+                    s.side.equals("L", ignoreCase = true) -> ++leftNum
+                    s.side.equals("R", ignoreCase = true) -> ++rightNum
+                    else -> ++bilateralNum
+                }
+            }
+        }
+    }
+
     fun buildExerciseItemFromTemplate(
         template: ExerciseTemplateEntity,
         previousSets: List<WorkoutSetEntity>,
@@ -566,8 +704,8 @@ object ActiveWorkoutReducer {
         val basis = template.loadBasisEnum()
         val isUni = basis == LoadBasis.UNILATERAL_SINGLE_SIDE
         val prevSorted = previousSets.sortedBy { it.setIndex }
-        val initialSets = if (prevSorted.isNotEmpty()) {
-            prevSorted.mapIndexed { idx, ps ->
+        val rawSets = if (prevSorted.isNotEmpty()) {
+            prevSorted.map { ps ->
                 val wLb = ps.weightKg?.takeIf { it > 0.0 }?.let { roundHalfLb(it * TrainingConfig.LB_PER_KG) }
                 ActiveSetItem(
                     setType = ps.setType.lowercase(),
@@ -577,19 +715,19 @@ object ActiveWorkoutReducer {
                     weightLb = wLb,
                     reps = ps.reps,
                     durationSeconds = ps.durationSeconds,
-                    side = ps.side ?: if (isUni) (if (idx % 2 == 0) "L" else "R") else null
+                    side = ps.side
                 )
             }
         } else {
             val defaultCount = if (isUni) 2 else 3
-            List(defaultCount) { idx ->
+            List(defaultCount) {
                 ActiveSetItem(
                     setType = "normal",
-                    reps = 10,
-                    side = if (isUni) (if (idx % 2 == 0) "L" else "R") else null
+                    reps = 10
                 )
             }
         }
+        val initialSets = assignUnilateralSides(rawSets, isUni)
 
         return ActiveExerciseItem(
             exerciseTemplateId = template.id,
@@ -614,34 +752,97 @@ object ActiveWorkoutReducer {
         var totalVol = 0.0
         var workingCompleted = 0
         var allCompleted = 0
-        var totalPrs = 0
 
-        val updatedExercises = state.exercises.mapIndexed { exIdx, ex ->
-            val baseline = prBaselineByTemplateId[ex.exerciseTemplateId]
-            var exerciseSessionVol = 0.0
-            val updatedSets = ex.sets.mapIndexed { sIdx, s ->
+        // Maintain a running high-water mark per exercise across the current session so each
+        // (exercise, PrCategory) is awarded AT MOST ONCE per workout — on the first set achieving
+        // the session's highest mark for that category (matching sets won't duplicate badges, and
+        // a later strictly higher set supersedes the earlier set's badge cleanly).
+        val runningBestByKey = mutableMapOf<String, ExercisePrSummary?>()
+        val sessionVolByKey = mutableMapOf<String, Double>()
+        val winnerLocByKeyCategory = mutableMapOf<Pair<String, PrCategory>, Pair<Int, Int>>()
+
+        val mutableExerciseSets = state.exercises.map { it.sets.toMutableList() }
+        val perExerciseVol = DoubleArray(state.exercises.size)
+
+        state.exercises.forEachIndexed { exIdx, ex ->
+            val exKey = ex.exerciseTemplateId.ifBlank { ex.title.lowercase() }
+            if (exKey !in runningBestByKey) {
+                runningBestByKey[exKey] = prBaselineByTemplateId[ex.exerciseTemplateId]
+            }
+            val setsList = mutableExerciseSets[exIdx]
+            ex.sets.forEachIndexed { sIdx, s ->
                 if (!s.isCompleted) {
-                    s.copy(prsHit = emptySet())
+                    setsList[sIdx] = s.copy(prsHit = emptySet())
                 } else {
                     allCompleted++
                     if (s.setType != "warmup") workingCompleted++
                     val entity = toWorkoutSetEntity(state, exIdx, ex, sIdx, s)
                     val setVol = TrainingAnalyticsEngine.computeSetVolumeLb(entity, sortedBodyweights)
                     totalVol += setVol
-                    exerciseSessionVol += setVol
+                    perExerciseVol[exIdx] += setVol
+                    val updatedSessionVol = (sessionVolByKey[exKey] ?: 0.0) + setVol
+                    sessionVolByKey[exKey] = updatedSessionVol
+                    val sessionVolLong = updatedSessionVol.roundToLong()
+
+                    val currentBaseline = runningBestByKey[exKey]
                     val prs = TrainingAnalyticsEngine.detectNewPrsForSet(
                         candidateSet = entity,
-                        previousPrs = baseline,
-                        currentSessionVolumeLb = exerciseSessionVol.roundToLong(),
+                        previousPrs = currentBaseline,
+                        currentSessionVolumeLb = sessionVolLong,
                         sortedBodyweights = sortedBodyweights,
                         requirePriorBaseline = true
                     )
-                    if (prs.isNotEmpty()) totalPrs += prs.size
-                    s.copy(prsHit = prs)
+
+                    if (prs.isNotEmpty() && currentBaseline != null) {
+                        val setWeightLb = (entity.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
+                        val setVolLong = setVol.roundToLong()
+                        val setE1rmLb = TrainingAnalyticsEngine.computeSetE1rmLb(entity, sortedBodyweights)?.roundToInt()
+                        val setReps = entity.reps ?: 0
+
+                        var nextBaseline: ExercisePrSummary = currentBaseline
+                        for (cat in prs) {
+                            // Strip superseded badge from any earlier set in this workout for the same category
+                            winnerLocByKeyCategory[exKey to cat]?.let { (prevExIdx, prevSIdx) ->
+                                val prevSet = mutableExerciseSets[prevExIdx][prevSIdx]
+                                if (cat in prevSet.prsHit) {
+                                    mutableExerciseSets[prevExIdx][prevSIdx] =
+                                        prevSet.copy(prsHit = prevSet.prsHit - cat)
+                                }
+                            }
+                            winnerLocByKeyCategory[exKey to cat] = exIdx to sIdx
+
+                            nextBaseline = when (cat) {
+                                PrCategory.HEAVIEST_WEIGHT -> nextBaseline.copy(
+                                    heaviestWeightLb = maxOf(nextBaseline.heaviestWeightLb ?: 0.0, setWeightLb)
+                                )
+                                PrCategory.BEST_E1RM -> nextBaseline.copy(
+                                    bestE1rmLb = maxOf(nextBaseline.bestE1rmLb ?: 0, setE1rmLb ?: 0)
+                                )
+                                PrCategory.BEST_SET_VOLUME -> nextBaseline.copy(
+                                    bestSetVolumeLb = maxOf(nextBaseline.bestSetVolumeLb ?: 0L, setVolLong)
+                                )
+                                PrCategory.BEST_SESSION_VOLUME -> nextBaseline.copy(
+                                    bestSessionVolumeLb = maxOf(nextBaseline.bestSessionVolumeLb ?: 0L, sessionVolLong)
+                                )
+                                PrCategory.BEST_REPS -> nextBaseline.copy(
+                                    bestReps = maxOf(nextBaseline.bestReps ?: 0, setReps)
+                                )
+                            }
+                        }
+                        runningBestByKey[exKey] = nextBaseline
+                    }
+                    setsList[sIdx] = s.copy(prsHit = prs)
                 }
             }
-            ex.copy(sets = updatedSets)
         }
+
+        val updatedExercises = state.exercises.mapIndexed { exIdx, ex ->
+            ex.copy(
+                sets = mutableExerciseSets[exIdx],
+                totalVolumeLb = perExerciseVol[exIdx].roundToLong()
+            )
+        }
+        val totalPrs = updatedExercises.sumOf { ex -> ex.sets.sumOf { it.prsHit.size } }
 
         return state.copy(
             exercises = updatedExercises,
