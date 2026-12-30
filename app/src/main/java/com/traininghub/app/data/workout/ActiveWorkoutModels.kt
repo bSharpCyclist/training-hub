@@ -130,6 +130,11 @@ sealed interface WorkoutCommand {
         val reps: Int? = null,
         val rpe: Double? = null,
         val side: String? = null,
+        val durationSeconds: Int? = null,
+        val setType: String? = null,
+        val exerciseIndex: Int? = null,
+        val setIndex: Int? = null,
+        val useSameWeight: Boolean = false,
         val nowMs: Long = System.currentTimeMillis()
     ) : WorkoutCommand
     data class AddSet(val exerciseIndex: Int) : WorkoutCommand
@@ -298,35 +303,84 @@ object ActiveWorkoutReducer {
 
             is WorkoutCommand.LogNextSet -> {
                 if (state.exercises.isEmpty()) return ReducerOutcome(state)
-                val exIdx = state.focusedExerciseIndex.coerceIn(0, state.exercises.lastIndex)
+                val exIdx = (command.exerciseIndex ?: state.focusedExerciseIndex)
+                    .coerceIn(0, state.exercises.lastIndex)
                 val ex = state.exercises[exIdx]
-                val nextIncompleteIdx = ex.sets.indexOfFirst { !it.isCompleted }
                 val workingState: ActiveWorkoutState
                 val targetSetIdx: Int
-                if (nextIncompleteIdx >= 0) {
-                    workingState = state
-                    targetSetIdx = nextIncompleteIdx
+                val explicitSet = command.setIndex
+                if (explicitSet != null && explicitSet >= 0) {
+                    if (explicitSet in ex.sets.indices) {
+                        workingState = state
+                        targetSetIdx = explicitSet
+                    } else {
+                        // Append sets up to the requested 0-based index (capped at +3 to avoid runaway spoken numbers)
+                        val setsToAdd = (explicitSet - ex.sets.lastIndex).coerceAtMost(3)
+                        var s = state
+                        repeat(setsToAdd) {
+                            s = reduce(s, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights).nextState
+                        }
+                        workingState = s
+                        targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                    }
                 } else {
-                    // Auto-append a new set if all existing sets are already completed
-                    val addedOutcome = reduce(state, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights)
-                    workingState = addedOutcome.nextState
-                    targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                    val nextIncompleteIdx = ex.sets.indexOfFirst { !it.isCompleted }
+                    if (nextIncompleteIdx >= 0) {
+                        workingState = state
+                        targetSetIdx = nextIncompleteIdx
+                    } else {
+                        val addedOutcome = reduce(state, WorkoutCommand.AddSet(exIdx), prBaselineByTemplateId, sortedBodyweights)
+                        workingState = addedOutcome.nextState
+                        targetSetIdx = workingState.exercises[exIdx].sets.lastIndex
+                    }
                 }
-                val curSet = workingState.exercises[exIdx].sets[targetSetIdx]
+
+                val curEx = workingState.exercises[exIdx]
+                val curSet = curEx.sets[targetSetIdx]
+                val lastCompletedWeight = curEx.sets.lastOrNull { it.isCompleted && it.weightLb != null }?.weightLb
+                val resolvedWeight = when {
+                    command.weightLb != null -> command.weightLb
+                    command.useSameWeight -> lastCompletedWeight ?: curSet.weightLb ?: curSet.previousWeightLb
+                    else -> curSet.weightLb ?: curSet.previousWeightLb ?: lastCompletedWeight
+                }
+                val resolvedReps = command.reps ?: curSet.reps ?: curSet.previousReps
+                val resolvedDuration = command.durationSeconds ?: curSet.durationSeconds
+                val resolvedSide = command.side ?: curSet.side
+                val resolvedType = command.setType ?: curSet.setType
+                val wasAlreadyCompleted = curSet.isCompleted
+
                 val updated = curSet.copy(
-                    weightLb = command.weightLb ?: curSet.weightLb ?: curSet.previousWeightLb,
-                    reps = command.reps ?: curSet.reps ?: curSet.previousReps,
+                    setType = resolvedType,
+                    weightLb = resolvedWeight,
+                    reps = resolvedReps,
                     rpe = command.rpe ?: curSet.rpe,
-                    side = command.side ?: curSet.side
+                    durationSeconds = resolvedDuration,
+                    side = resolvedSide,
+                    isCompleted = true,
+                    completedAtEpochMs = curSet.completedAtEpochMs ?: command.nowMs
                 )
-                val withValues = workingState.copy(
-                    exercises = replaceSet(workingState.exercises, exIdx, targetSetIdx, updated)
+                val nextExercises = replaceSet(workingState.exercises, exIdx, targetSetIdx, updated)
+                val recomputed = recomputeMetricsAndPrs(
+                    workingState.copy(exercises = nextExercises, focusedExerciseIndex = exIdx),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
                 )
-                reduce(
-                    state = withValues,
-                    command = WorkoutCommand.ToggleSetCompleted(exIdx, targetSetIdx, command.nowMs),
-                    prBaselineByTemplateId = prBaselineByTemplateId,
-                    sortedBodyweights = sortedBodyweights
+                val newSetPrs = recomputed.exercises[exIdx].sets[targetSetIdx].prsHit
+                val prBanner = if (newSetPrs.isNotEmpty()) {
+                    "New PR on ${curEx.title}: ${newSetPrs.joinToString(" + ") { it.label }}!"
+                } else {
+                    recomputed.lastPrBanner
+                }
+                val shouldStartRest = !wasAlreadyCompleted && !state.isEditingCompleted &&
+                    curEx.restSeconds > 0 && updated.setType != "warmup"
+
+                ReducerOutcome(
+                    nextState = recomputed.copy(lastPrBanner = prBanner),
+                    recordUndoSnapshot = true,
+                    undoLabel = "Voice logged ${curEx.title} set ${targetSetIdx + 1}",
+                    startRestSeconds = if (shouldStartRest) curEx.restSeconds else null,
+                    restExerciseTitle = if (shouldStartRest) curEx.title else null,
+                    shouldCheckpoint = true
                 )
             }
 
