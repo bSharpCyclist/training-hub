@@ -1685,9 +1685,9 @@ fun SettingsScreen(
                                         ) { hevyOnlyUsedExercises = it }
                                         Text(
                                             text = if (hevyOnlyUsedExercises) {
-                                                "Keeps your library clean — skips ~400 unused built-in Hevy exercises."
+                                                "Keeps your library clean by skipping unused built-in Hevy exercises."
                                             } else {
-                                                "Imports the entire Hevy built-in exercise catalog (~400+ exercises)."
+                                                "Imports the full built-in Hevy exercise catalog in addition to your custom exercises."
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
