@@ -92,6 +92,8 @@ fun ExerciseLibraryScreen(
     templates: List<ExerciseTemplateEntity>,
     prSummaries: Map<String, ExercisePrSummary>,
     statusMessage: String?,
+    showTonalPack: Boolean = true,
+    onToggleTonalPack: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onSelectExercise: (String) -> Unit,
     onCleanLegacyTonalTitles: () -> Unit = {},
@@ -168,7 +170,11 @@ fun ExerciseLibraryScreen(
         topBar = {
             TrainingHubTopBar(
                 title = "Exercise Library",
-                subtitle = "$activeCount exercises · $tonalCount Tonal",
+                subtitle = if (showTonalPack || tonalCount > 0) {
+                    "$activeCount exercises · $tonalCount Tonal"
+                } else {
+                    "$activeCount exercises · Free Weights, Bodyweight, Cable & Machine"
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -251,19 +257,21 @@ fun ExerciseLibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LibraryFilter.entries.forEach { f ->
-                        FilterChip(
-                            selected = selectedFilter == f,
-                            onClick = { selectedFilter = f },
-                            label = { Text(f.label) }
-                        )
-                    }
+                    LibraryFilter.entries
+                        .filter { it != LibraryFilter.TONAL || showTonalPack || tonalCount > 0 }
+                        .forEach { f ->
+                            FilterChip(
+                                selected = selectedFilter == f,
+                                onClick = { selectedFilter = f },
+                                label = { Text(f.label) }
+                            )
+                        }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box {
                         OutlinedButton(
@@ -297,6 +305,20 @@ fun ExerciseLibraryScreen(
                             }
                         }
                     }
+
+                    FilterChip(
+                        selected = showTonalPack,
+                        onClick = {
+                            val next = !showTonalPack
+                            if (!next && selectedFilter == LibraryFilter.TONAL) {
+                                selectedFilter = LibraryFilter.ALL
+                            }
+                            onToggleTonalPack(next)
+                        },
+                        label = { Text(if (showTonalPack) "Tonal Pack: On" else "Tonal Pack: Off") }
+                    )
+
+                    Spacer(Modifier.weight(1f))
 
                     Text(
                         text = "${filtered.size} shown" + if (showArchived) " (incl. archived)" else "",

@@ -57,10 +57,9 @@ object TrainingConfig {
     )
 
     val DEFAULT_ATHLETE_NOTES = """
-        - Preferred weight units: lb (Hevy stores kg internally).
-        - Typical lifting schedule: heavy compound sessions (e.g., Saturday & Wednesday) plus shorter Ab/Core sessions.
-        - Equipment note: Rogue TB-3 Trap Bar weighs 56 lb; always include the 56 lb bar in proposed trap bar weights.
-        - Air-bike protocol: REP Strive Airbike, typically 8 intervals of 20s hard sprint (80 rpm target, 85 rpm to move up a level) and 60s easy rest (50-55 rpm).
-        - Routine formatting: always include suggested weights in lb for every weighted set, clearly distinguish warm-up vs. working sets, and keep rep ranges consistent across an exercise.
+        - Preferred weight units: lb.
+        - Training goals: build strength and lean muscle with steady progressive overload while managing recovery.
+        - Equipment available: customize this note with your home/gym equipment, bar weights, or injury considerations.
+        - Routine formatting: include suggested weights in lb for weighted sets, clearly distinguish warm-up vs. working sets, and include rest timers.
     """.trimIndent()
 }

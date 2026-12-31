@@ -157,7 +157,8 @@ object TrainingAnalyticsEngine {
             liftHr = liftHr,
             zoneId = zoneId,
             hrSessions = hrSessions,
-            maxHrBpm = maxHrBpm
+            maxHrBpm = maxHrBpm,
+            hcExercises = hcExercises
         )
         val matchedSessionIds = allWorkouts.mapNotNull { it.hrDetail?.sessionId }.toSet()
         val unmatchedHr = hrSessions
@@ -827,7 +828,8 @@ object TrainingAnalyticsEngine {
         liftHr: List<StravaLiftHrEntity>,
         zoneId: ZoneId = ZoneId.systemDefault(),
         hrSessions: List<HrSessionEntity> = emptyList(),
-        maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM
+        maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
+        hcExercises: List<HealthConnectExerciseEntity> = emptyList()
     ): List<WorkoutLogRow> {
         data class TopSet(
             val name: String,
@@ -901,6 +903,24 @@ object TrainingAnalyticsEngine {
             return Pair(match?.avgHr?.roundToInt(), match?.maxHr?.roundToInt())
         }
 
+        val hcWithHr = hcExercises.filter { it.avgHr != null || it.maxHr != null }
+        fun matchHealthConnectHr(startMs: Long, endMs: Long): Pair<Int?, Int?> {
+            if (hcWithHr.isEmpty()) return Pair(null, null)
+            val effectiveEnd = max(endMs, startMs + 60_000L)
+            val best = hcWithHr
+                .mapNotNull { ex ->
+                    val exEnd = max(ex.endEpochMs, ex.startEpochMs + 60_000L)
+                    val startDiff = abs(ex.startEpochMs - startMs)
+                    val overlapMs = min(effectiveEnd, exEnd) - max(startMs, ex.startEpochMs)
+                    val minDurMs = min(effectiveEnd - startMs, exEnd - ex.startEpochMs).coerceAtLeast(60_000L)
+                    val matches = startDiff <= 600_000L || (overlapMs > 0L && overlapMs * 4L >= minDurMs)
+                    if (matches) ex to startDiff else null
+                }
+                .minByOrNull { it.second }
+                ?.first
+            return Pair(best?.avgHr, best?.maxHr)
+        }
+
         val usedBleSessionIds = hashSetOf<String>()
 
         return map.values
@@ -920,15 +940,22 @@ object TrainingAnalyticsEngine {
                 val maxHr: Int?
                 val hrSource: HrDataSource
                 if (bleDetail != null) {
-                    // Direct BLE 1 Hz strap stream takes priority over Strava summary-only HR
+                    // Direct BLE 1 Hz strap stream takes priority over summary HR
                     avgHr = bleDetail.avgHr
                     maxHr = bleDetail.maxHr
                     hrSource = HrDataSource.BLE_STRAP
                 } else {
                     val (sAvg, sMax) = matchStravaHr(w.startMs)
-                    avgHr = sAvg
-                    maxHr = sMax
-                    hrSource = if (sAvg != null || sMax != null) HrDataSource.STRAVA else HrDataSource.NONE
+                    if (sAvg != null || sMax != null) {
+                        avgHr = sAvg
+                        maxHr = sMax
+                        hrSource = HrDataSource.STRAVA
+                    } else {
+                        val (hcAvg, hcMax) = matchHealthConnectHr(w.startMs, w.endMs)
+                        avgHr = hcAvg
+                        maxHr = hcMax
+                        hrSource = if (hcAvg != null || hcMax != null) HrDataSource.HEALTH_CONNECT else HrDataSource.NONE
+                    }
                 }
 
                 val minutes = (((w.endMs - w.startMs).coerceAtLeast(0L)) / 60_000.0).roundToInt()
