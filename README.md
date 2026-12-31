@@ -16,6 +16,47 @@ The entire app was **built with Antigravity**, and the repository is structured 
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/01-dashboard.png" alt="Training Dashboard" width="240" /><br />
+      <strong>Training Dashboard</strong><br />
+      <sub>Quick launchers, 28-day KPIs &amp; customizable Main Lifts</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/02-workout-hr-overlay.png" alt="HR + Exercise Overlay" width="240" /><br />
+      <strong>HR + Exercise Overlay</strong><br />
+      <sub>1 Hz BLE HR curve, shaded exercise blocks &amp; zones</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/03-airbike-ride-profile.png" alt="Air-Bike Ride Profile" width="240" /><br />
+      <strong>Air-Bike Ride Profile</strong><br />
+      <sub>Power, Cadence, HR &amp; VPR 1–8 lanes + sprint table</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/04-airbike-setup.png" alt="Air-Bike &amp; Dual BLE Setup" width="240" /><br />
+      <strong>Air-Bike &amp; Dual BLE Setup</strong><br />
+      <sub>FTMS Air Bike + BLE HRM strap &amp; interval presets</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/05-routines-library.png" alt="Routines &amp; Multi-LLM Bridge" width="240" /><br />
+      <strong>Routines &amp; Multi-LLM Bridge</strong><br />
+      <sub>Exercise Library, AI Share/Import, Local &amp; Hevy routines</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/06-gemini-coach.png" alt="Gemini AI Coach" width="240" /><br />
+      <strong>Gemini AI Coach</strong><br />
+      <sub>Voice dictation &amp; 1-tap routine review/save proposals</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
 ### Strength Training & Tracking
