@@ -32,7 +32,7 @@ object ChartPalette {
     val HrZone4 = Color(0xFFEA580C)         // Threshold (80–90%)
     val HrZone5 = Color(0xFFE11D48)         // Peak (>=90%)
 
-    val MainLiftColors = listOf(SeriesBlue, SeriesOrange, SeriesEmerald, SeriesViolet)
+    val MainLiftColors = listOf(SeriesBlue, SeriesOrange, SeriesEmerald, SeriesViolet, SeriesRose, SeriesTeal)
 
     fun hrZoneColor(zone: Int): Color = when (zone) {
         1 -> HrZone1

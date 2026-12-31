@@ -290,6 +290,24 @@ class SecureCredentialStore(context: Context) {
         get() = prefs.getBoolean(KEY_VOICE_REQUIRE_WAKE_WORD, false)
         set(value) = prefs.edit().putBoolean(KEY_VOICE_REQUIRE_WAKE_WORD, value).apply()
 
+    // --- Dashboard Layout & Custom Main Lifts (Issue #24) ---
+    var dashboardPreferencesJson: String
+        get() = prefs.getString(KEY_DASHBOARD_PREFERENCES_JSON, "") ?: ""
+        set(value) {
+            if (value.isBlank()) {
+                prefs.edit().remove(KEY_DASHBOARD_PREFERENCES_JSON).apply()
+            } else {
+                prefs.edit().putString(KEY_DASHBOARD_PREFERENCES_JSON, value).apply()
+            }
+        }
+
+    var dashboardLayoutPreferences: com.traininghub.app.domain.model.DashboardLayoutPreferences
+        get() = com.traininghub.app.domain.model.DashboardPreferencesCodec.decode(dashboardPreferencesJson)
+        set(value) {
+            dashboardPreferencesJson =
+                com.traininghub.app.domain.model.DashboardPreferencesCodec.encode(value)
+        }
+
     fun exportPreferencesSnapshot(): com.traininghub.app.data.backup.BackupPreferencesSnapshot =
         com.traininghub.app.data.backup.BackupPreferencesSnapshot(
             stravaAthleteName = stravaAthleteName,
@@ -315,7 +333,8 @@ class SecureCredentialStore(context: Context) {
             healthConnectLastSyncMs = healthConnectLastSyncMs,
             lastSyncEpochMs = lastSyncEpochMs,
             lastStravaSyncEpochSec = lastStravaSyncEpochSec,
-            lastSyncSummary = lastSyncSummary
+            lastSyncSummary = lastSyncSummary,
+            dashboardPreferencesJson = dashboardPreferencesJson
         )
 
     fun applyPreferencesSnapshot(
@@ -356,6 +375,12 @@ class SecureCredentialStore(context: Context) {
         airBikeCooldownSec = snapshot.airBikeCooldownSec
         airBikeAudioCues = snapshot.airBikeAudioCues
         healthConnectAutoShareBleWorkouts = snapshot.healthConnectAutoShareBleWorkouts
+        if (snapshot.dashboardPreferencesJson.isNotBlank()) {
+            dashboardLayoutPreferences =
+                com.traininghub.app.domain.model.DashboardPreferencesCodec.decode(snapshot.dashboardPreferencesJson)
+        } else if (!mergeOnly) {
+            dashboardPreferencesJson = ""
+        }
 
         if (mergeOnly) {
             healthConnectLastSyncMs = maxOf(healthConnectLastSyncMs, snapshot.healthConnectLastSyncMs)
@@ -455,5 +480,6 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_VOICE_READBACK_ENABLED = "voice_readback_enabled"
         private const val KEY_VOICE_GEMINI_FALLBACK = "voice_gemini_fallback"
         private const val KEY_VOICE_REQUIRE_WAKE_WORD = "voice_require_wake_word"
+        private const val KEY_DASHBOARD_PREFERENCES_JSON = "dashboard_preferences_json"
     }
 }

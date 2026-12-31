@@ -103,7 +103,8 @@ data class BackupPreferencesSnapshot(
     val healthConnectLastSyncMs: Long = 0L,
     val lastSyncEpochMs: Long = 0L,
     val lastStravaSyncEpochSec: Long = 0L,
-    val lastSyncSummary: String = ""
+    val lastSyncSummary: String = "",
+    val dashboardPreferencesJson: String = ""
 )
 
 @Serializable

@@ -64,6 +64,8 @@ import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.DashboardScreen
 import com.traininghub.app.ui.exercises.ExerciseDetailScreen
 import com.traininghub.app.ui.exercises.ExerciseLibraryScreen
+import com.traininghub.app.ui.history.AllRidesHistoryScreen
+import com.traininghub.app.ui.history.AllWorkoutsHistoryScreen
 import com.traininghub.app.ui.ridedetail.RideDetailScreen
 import com.traininghub.app.ui.routines.RoutineReviewScreen
 import com.traininghub.app.ui.routines.RoutinesScreen
@@ -88,6 +90,8 @@ private const val ROUTE_EXERCISE_LIBRARY = "exercise_library"
 private const val ROUTE_EXERCISE_DETAIL = "exercise_detail"
 private const val ROUTE_ACTIVE_WORKOUT = "active_workout"
 private const val ROUTE_WORKOUT_SUMMARY = "workout_summary"
+private const val ROUTE_ALL_WORKOUTS = "all_workouts"
+private const val ROUTE_ALL_RIDES = "all_rides"
 
 class MainActivity : ComponentActivity() {
 
@@ -254,6 +258,7 @@ private fun TrainingHubRoot(
     val chrome = LocalAppChromeColors.current
 
     val dashboardData by viewModel.dashboardData.collectAsState()
+    val dashboardPreferences by viewModel.dashboardPreferences.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncBanner by viewModel.syncBanner.collectAsState()
     val settingsState by viewModel.settingsState.collectAsState()
@@ -468,6 +473,9 @@ private fun TrainingHubRoot(
                 composable(MainTab.Dashboard.route) {
                     DashboardScreen(
                         data = dashboardData,
+                        dashboardPreferences = dashboardPreferences,
+                        exerciseTemplates = templates,
+                        exercisePrSummaries = exercisePrSummaries,
                         bodyMeasurements = bodyMeasurements,
                         routines = routines,
                         isWorkoutActive = activeWorkoutState.isActive,
@@ -522,6 +530,65 @@ private fun TrainingHubRoot(
                         },
                         onDeleteBodyweight = { date ->
                             viewModel.deleteLocalBodyweight(date)
+                        },
+                        onMoveDashboardSection = { section, dir ->
+                            viewModel.moveDashboardSection(section, dir)
+                        },
+                        onToggleDashboardSectionHidden = { section ->
+                            viewModel.toggleDashboardSectionHidden(section)
+                        },
+                        onToggleDashboardSectionCollapsed = { section ->
+                            viewModel.toggleDashboardSectionCollapsed(section)
+                        },
+                        onSetDashboardRecentCounts = { rides, workouts, hc ->
+                            viewModel.setDashboardRecentCounts(rides, workouts, hc)
+                        },
+                        onSaveTrackedMainLifts = { lifts ->
+                            viewModel.saveTrackedMainLifts(lifts)
+                        },
+                        onResetDashboardDefaults = {
+                            viewModel.resetDashboardPreferencesToDefaults()
+                        },
+                        onOpenAllWorkouts = { navController.navigate(ROUTE_ALL_WORKOUTS) },
+                        onOpenAllRides = { navController.navigate(ROUTE_ALL_RIDES) }
+                    )
+                }
+
+                composable(ROUTE_ALL_WORKOUTS) {
+                    val allList = if (dashboardData.allWorkouts.isNotEmpty()) {
+                        dashboardData.allWorkouts
+                    } else {
+                        dashboardData.recentWorkouts
+                    }
+                    AllWorkoutsHistoryScreen(
+                        workouts = allList,
+                        sharedToHealthConnectWorkoutIds = dashboardData.sharedToHealthConnectWorkoutIds,
+                        sharingHealthConnectKey = sharingHealthConnectKey,
+                        onBack = { navController.popBackStack() },
+                        onShareWorkoutToHealthConnect = { workout ->
+                            viewModel.shareWorkoutToHealthConnect(workout)
+                        },
+                        onEditWorkout = { workoutId ->
+                            viewModel.editCompletedWorkout(workoutId) { navController.navigate(ROUTE_ACTIVE_WORKOUT) }
+                        },
+                        onDeleteWorkout = { workoutId, deleteLinkedHr, linkedHrId ->
+                            viewModel.deleteCompletedWorkout(workoutId, deleteLinkedHr, linkedHrId)
+                        },
+                        onAskCoachWorkout = { workout ->
+                            viewModel.prepareWorkoutCoachPrompt(workout)
+                            navController.popBackStack()
+                            navigateToTab(MainTab.Coach)
+                        }
+                    )
+                }
+
+                composable(ROUTE_ALL_RIDES) {
+                    AllRidesHistoryScreen(
+                        rides = dashboardData.rideRows,
+                        onBack = { navController.popBackStack() },
+                        onRideClick = { rideId ->
+                            viewModel.openRideDetail(rideId)
+                            navController.navigate(ROUTE_RIDE_DETAIL)
                         }
                     )
                 }
@@ -801,6 +868,12 @@ private fun TrainingHubRoot(
                 }
 
                 composable(ROUTE_EXERCISE_DETAIL) {
+                    val detailTemplate = activeExerciseDetail?.template
+                    val isPinnedMainLift = detailTemplate != null &&
+                        dashboardPreferences.trackedMainLifts.any { lift ->
+                            (lift.templateId != null && lift.templateId == detailTemplate.id) ||
+                                lift.exerciseTitle.equals(detailTemplate.title, ignoreCase = true)
+                        }
                     ExerciseDetailScreen(
                         detail = activeExerciseDetail,
                         allTemplates = templates,
@@ -841,6 +914,10 @@ private fun TrainingHubRoot(
                         },
                         onToggleArchive = { id, archived ->
                             viewModel.setExerciseArchived(id, archived)
+                        },
+                        isPinnedToMainLifts = isPinnedMainLift,
+                        onTogglePinToMainLifts = { tpl ->
+                            viewModel.togglePinExerciseToMainLifts(tpl)
                         }
                     )
                 }

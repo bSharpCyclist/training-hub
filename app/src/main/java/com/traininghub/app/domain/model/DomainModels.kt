@@ -255,12 +255,14 @@ data class HealthConnectRecoverySummary(
 
 data class DashboardData(
     val kpis: DashboardKpis = DashboardKpis(),
+    val trackedMainLiftLabels: List<String> = emptyList(),
     val mainLiftPoints: List<MainLiftPoint> = emptyList(),
     val mainLiftSummaries: List<MainLiftSummary> = emptyList(),
     val weeklyStats: List<WeeklyStat> = emptyList(),
     val rideIntervals: List<RideIntervalSummary> = emptyList(),
     val rideRows: List<RideSummaryRow> = emptyList(),
     val recentWorkouts: List<WorkoutLogRow> = emptyList(),
+    val allWorkouts: List<WorkoutLogRow> = emptyList(),
     val unmatchedHrSessions: List<WorkoutHrDetail> = emptyList(),
     val healthConnect: HealthConnectRecoverySummary = HealthConnectRecoverySummary(),
     val sharedToHealthConnectWorkoutIds: Set<String> = emptySet(),
