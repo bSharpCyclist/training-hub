@@ -8,6 +8,14 @@ Log lifting workouts hands-free, track custom exercises with accurate equipment-
 
 ---
 
+## Background & Built with Antigravity
+
+Training Hub started out as a personal project to capture both strength lifting and cardio data in one place — and sync seamlessly with **Google Health (Health Connect)** — instead of juggling a bunch of separate fitness apps.
+
+The entire app was **built with Antigravity**, and the repository is structured to stay clean, well-tested, and easy to expand upon (with architecture and release guardrails documented in [`AGENTS.md`](AGENTS.md) alongside a comprehensive unit-test suite). Feature requests and issues are welcome and may be entertained, and if you want to tailor Training Hub to your own gym equipment, sensors, or training workflow, you are encouraged to **clone or fork the repository and customize it yourself with Antigravity**.
+
+---
+
 ## Features
 
 ### Strength Training & Tracking

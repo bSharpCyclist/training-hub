@@ -1,9 +1,11 @@
 package com.traininghub.app
 
+import com.traininghub.app.ui.components.sourceBadgeLabel
 import com.traininghub.app.ui.settings.buildVersionDiagnosticsText
 import com.traininghub.app.ui.settings.formatVersionBadge
 import com.traininghub.app.ui.settings.formatVersionLabel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AppVersionInfoTest {
@@ -44,5 +46,15 @@ class AppVersionInfoTest {
                 sdkInt = 35
             )
         )
+    }
+
+    @Test
+    fun `sourceBadgeLabel maps Local and Hevy case-insensitively and ignores other sources`() {
+        assertEquals("Local", sourceBadgeLabel("LOCAL"))
+        assertEquals("Local", sourceBadgeLabel("local"))
+        assertEquals("Hevy", sourceBadgeLabel("HEVY"))
+        assertEquals("Hevy", sourceBadgeLabel("hevy"))
+        assertNull(sourceBadgeLabel("SEED"))
+        assertNull(sourceBadgeLabel(""))
     }
 }
