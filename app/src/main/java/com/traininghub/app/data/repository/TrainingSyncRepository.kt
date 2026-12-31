@@ -39,6 +39,7 @@ data class HevyApiImportOptions(
     val importWorkouts: Boolean = true,
     val importRoutines: Boolean = true,
     val importExercises: Boolean = true,
+    val onlyUsedAndCustomExercises: Boolean = true,
     val importBodyMeasurements: Boolean = true,
     val disconnectAfterImport: Boolean = false
 ) {
@@ -165,7 +166,9 @@ class TrainingSyncRepository(
         require(options.hasAnySelected()) { "Select at least one category to import." }
         val errors = mutableListOf<String>()
 
-        // 1. Exercise templates (needed for exact Hevy exercise types like bodyweight_weighted)
+        // 1. Fetch Hevy exercise templates into memory first so workouts/routines get exact
+        // Hevy exercise types (e.g. bodyweight_weighted) without blindly dumping ~400+ unused
+        // built-in Hevy catalog exercises into the local library when onlyUsedAndCustomExercises is on.
         val existingTemplates = dao.getAllExerciseTemplates()
         val existingById = existingTemplates.associateBy { it.id }
         val templateTypeById = existingTemplates.associate { it.id to it.type }.toMutableMap()
@@ -173,9 +176,11 @@ class TrainingSyncRepository(
         var syncedTemplatesCount = 0
 
         val hasHevyTemplates = existingTemplates.any { it.source == com.traininghub.app.domain.model.ExerciseSource.HEVY }
-        if (options.importExercises && (forceFull || !hasHevyTemplates)) {
+        val shouldFetchTemplates = (options.importExercises && (forceFull || !hasHevyTemplates)) ||
+            (forceFull && (options.importWorkouts || options.importRoutines))
+        val fetchedTemplates = mutableListOf<ExerciseTemplateEntity>()
+        if (shouldFetchTemplates) {
             try {
-                val fetchedTemplates = mutableListOf<ExerciseTemplateEntity>()
                 var page = 1
                 var pageCount = 1
                 while (page <= pageCount && page <= 50) {
@@ -209,12 +214,10 @@ class TrainingSyncRepository(
                     }
                     page++
                 }
-                if (fetchedTemplates.isNotEmpty()) {
-                    dao.upsertExerciseTemplates(fetchedTemplates)
-                    syncedTemplatesCount = fetchedTemplates.size
-                }
             } catch (e: Exception) {
-                errors += "Exercise templates: ${e.message}"
+                if (options.importExercises) {
+                    errors += "Exercise templates: ${e.message}"
+                }
             }
         }
 
@@ -259,6 +262,8 @@ class TrainingSyncRepository(
 
         // 3. Workouts (incremental: stop once we hit a full page of already-known workouts)
         val workoutsToSave = mutableListOf<WorkoutEntity>()
+        var importedWorkoutSets: List<WorkoutSetEntity> = emptyList()
+        val referencedTemplateIds = mutableSetOf<String>()
         if (options.importWorkouts) {
             val existingWorkoutIds = if (forceFull) emptySet() else dao.getAllWorkoutIds().toSet()
             val setsToSave = mutableListOf<WorkoutSetEntity>()
@@ -287,6 +292,7 @@ class TrainingSyncRepository(
                         source = com.traininghub.app.domain.model.ExerciseSource.HEVY
                     )
                     for (ex in w.exercises) {
+                        ex.exerciseTemplateId?.takeIf { it.isNotBlank() }?.let { referencedTemplateIds += it }
                         val exType = ex.exerciseTemplateId?.let { templateTypeById[it] }
                             ?: templateTypeByTitle[ex.title]
                         for (s in ex.sets) {
@@ -335,14 +341,7 @@ class TrainingSyncRepository(
                     }
                 }
                 dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
-                val missingTemplates = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(
-                    existingTemplates = dao.getAllExerciseTemplates(),
-                    allSets = mergedSets
-                )
-                if (missingTemplates.isNotEmpty()) {
-                    dao.upsertExerciseTemplates(missingTemplates)
-                    syncedTemplatesCount += missingTemplates.size
-                }
+                importedWorkoutSets = mergedSets
             }
         }
 
@@ -350,9 +349,64 @@ class TrainingSyncRepository(
         var routinesCount = 0
         if (options.importRoutines) {
             try {
-                syncHevyRoutinesAndFolders(apiKey).also { routinesCount = it }
+                val (count, routineTemplateIds) = syncHevyRoutinesAndFoldersInternal(apiKey)
+                routinesCount = count
+                referencedTemplateIds += routineTemplateIds
             } catch (e: Exception) {
                 errors += "Routines: ${e.message}"
+            }
+        }
+
+        // 5. Save Hevy exercise templates (filtered to used + custom by default)
+        if (fetchedTemplates.isNotEmpty()) {
+            // Also include any templates already referenced in local Room workouts/routines
+            // (e.g., if the user imports workouts first and exercises in a second pass).
+            dao.getAllSets().forEach { s ->
+                s.exerciseTemplateId?.takeIf { it.isNotBlank() }?.let { referencedTemplateIds += it }
+            }
+            dao.getAllRoutines().forEach { r ->
+                runCatching {
+                    json.decodeFromString<List<HevyRoutineExerciseDto>>(r.exercisesJson)
+                }.getOrDefault(emptyList()).forEach { ex ->
+                    if (ex.exerciseTemplateId.isNotBlank()) {
+                        referencedTemplateIds += ex.exerciseTemplateId
+                    }
+                }
+            }
+
+            if (options.importExercises) {
+                val templatesToSave = selectHevyTemplatesToImport(
+                    fetchedTemplates = fetchedTemplates,
+                    referencedTemplateIds = referencedTemplateIds,
+                    onlyUsedAndCustom = options.onlyUsedAndCustomExercises
+                )
+                if (templatesToSave.isNotEmpty()) {
+                    dao.upsertExerciseTemplates(templatesToSave)
+                    syncedTemplatesCount += templatesToSave.size
+                }
+            } else if (options.importWorkouts || options.importRoutines) {
+                // Workouts/routines were imported without the full library toggle — still fill in
+                // exact Hevy metadata for any newly referenced template IDs missing locally.
+                val missingReferenced = fetchedTemplates.filter {
+                    it.id in referencedTemplateIds && it.id !in existingById
+                }
+                if (missingReferenced.isNotEmpty()) {
+                    dao.upsertExerciseTemplates(missingReferenced)
+                    syncedTemplatesCount += missingReferenced.size
+                }
+            }
+        }
+
+        // 6. Backfill any remaining template IDs referenced in imported workout sets that weren't
+        // returned by /v1/exercise_templates (e.g. deleted custom exercises).
+        if (importedWorkoutSets.isNotEmpty()) {
+            val missingTemplates = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(
+                existingTemplates = dao.getAllExerciseTemplates(),
+                allSets = importedWorkoutSets
+            )
+            if (missingTemplates.isNotEmpty()) {
+                dao.upsertExerciseTemplates(missingTemplates)
+                syncedTemplatesCount += missingTemplates.size
             }
         }
 
@@ -374,6 +428,11 @@ class TrainingSyncRepository(
     }
 
     suspend fun syncHevyRoutinesAndFolders(apiKey: String = credentials.hevyApiKey): Int =
+        syncHevyRoutinesAndFoldersInternal(apiKey).first
+
+    private suspend fun syncHevyRoutinesAndFoldersInternal(
+        apiKey: String
+    ): Pair<Int, Set<String>> =
         withContext(Dispatchers.IO) {
             val folders = mutableListOf<RoutineFolderEntity>()
             var fPage = 1
@@ -400,12 +459,18 @@ class TrainingSyncRepository(
             if (foldersToUpsert.isNotEmpty()) dao.upsertRoutineFolders(foldersToUpsert)
 
             val routines = mutableListOf<RoutineEntity>()
+            val referencedTemplateIds = mutableSetOf<String>()
             var rPage = 1
             var rPages = 1
             while (rPage <= rPages && rPage <= 30) {
                 val resp = hevyApi.getRoutines(apiKey, page = rPage, pageSize = 10)
                 rPages = resp.pageCount.coerceAtLeast(1)
                 resp.routines.forEach { r ->
+                    r.exercises.forEach { ex ->
+                        if (ex.exerciseTemplateId.isNotBlank()) {
+                            referencedTemplateIds += ex.exerciseTemplateId
+                        }
+                    }
                     routines += RoutineEntity(
                         id = r.id,
                         title = r.title,
@@ -425,7 +490,7 @@ class TrainingSyncRepository(
             val routinesToUpsert = routines.filterNot { it.id in localRoutineIds }
             dao.clearHevyRoutines()
             if (routinesToUpsert.isNotEmpty()) dao.upsertRoutines(routinesToUpsert)
-            routinesToUpsert.size
+            routinesToUpsert.size to referencedTemplateIds
         }
 
     suspend fun syncStrava(forceFull: Boolean = false): SyncResult = withContext(Dispatchers.IO) {
@@ -682,6 +747,24 @@ class TrainingSyncRepository(
     }
 
     companion object {
+        /**
+         * Filters fetched Hevy catalog templates for local import.
+         *
+         * When [onlyUsedAndCustom] is true (default), keeps only exercises referenced in the
+         * user's workouts or routines plus all user-created custom exercises (`isCustom == true`),
+         * avoiding cluttering the library with ~400+ unused built-in Hevy catalog items.
+         */
+        fun selectHevyTemplatesToImport(
+            fetchedTemplates: List<ExerciseTemplateEntity>,
+            referencedTemplateIds: Set<String>,
+            onlyUsedAndCustom: Boolean
+        ): List<ExerciseTemplateEntity> {
+            if (!onlyUsedAndCustom) return fetchedTemplates
+            return fetchedTemplates.filter { template ->
+                template.isCustom || template.id in referencedTemplateIds
+            }
+        }
+
         fun parseIsoToEpochMs(iso: String?): Long {
             if (iso.isNullOrBlank()) return 0L
             return runCatching { Instant.parse(iso).toEpochMilli() }

@@ -213,6 +213,7 @@ fun SettingsScreen(
     var hevyImportWorkouts by remember { mutableStateOf(true) }
     var hevyImportRoutines by remember { mutableStateOf(true) }
     var hevyImportExercises by remember { mutableStateOf(true) }
+    var hevyOnlyUsedExercises by remember { mutableStateOf(true) }
     var hevyImportMeasurements by remember { mutableStateOf(true) }
     var hevyDisconnectAfterImport by remember { mutableStateOf(true) }
 
@@ -1676,6 +1677,24 @@ fun SettingsScreen(
                                 ImportOptionCheckRow("Workouts & set history", hevyImportWorkouts) { hevyImportWorkouts = it }
                                 ImportOptionCheckRow("Routines & folders", hevyImportRoutines) { hevyImportRoutines = it }
                                 ImportOptionCheckRow("Exercise library & custom exercises", hevyImportExercises) { hevyImportExercises = it }
+                                if (hevyImportExercises) {
+                                    Column(modifier = Modifier.padding(start = 24.dp)) {
+                                        ImportOptionCheckRow(
+                                            "Only exercises used in workouts/routines (+ custom)",
+                                            hevyOnlyUsedExercises
+                                        ) { hevyOnlyUsedExercises = it }
+                                        Text(
+                                            text = if (hevyOnlyUsedExercises) {
+                                                "Keeps your library clean — skips ~400 unused built-in Hevy exercises."
+                                            } else {
+                                                "Imports the entire Hevy built-in exercise catalog (~400+ exercises)."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
+                                        )
+                                    }
+                                }
                                 ImportOptionCheckRow("Bodyweight measurements", hevyImportMeasurements) { hevyImportMeasurements = it }
                                 ImportOptionCheckRow(
                                     "Disconnect & clear API key after import (recommended)",
@@ -1692,6 +1711,7 @@ fun SettingsScreen(
                                             importWorkouts = hevyImportWorkouts,
                                             importRoutines = hevyImportRoutines,
                                             importExercises = hevyImportExercises,
+                                            onlyUsedAndCustomExercises = hevyOnlyUsedExercises,
                                             importBodyMeasurements = hevyImportMeasurements,
                                             disconnectAfterImport = hevyDisconnectAfterImport
                                         )

@@ -268,4 +268,66 @@ class OnboardingAndImportTest {
         assertEquals(128, row.avgHr)
         assertEquals(162, row.maxHr)
     }
+
+    @Test
+    fun hevyApiExerciseFilter_onlyUsedAndCustomExcludesUnusedBuiltIns() {
+        val fetched = listOf(
+            ExerciseTemplateEntity(
+                id = "hevy_used_workout",
+                title = "Bench Press (Barbell)",
+                type = "weight_reps",
+                primaryMuscleGroup = "chest",
+                equipment = "barbell",
+                isCustom = false,
+                source = ExerciseSource.HEVY
+            ),
+            ExerciseTemplateEntity(
+                id = "hevy_used_routine",
+                title = "Lat Pulldown (Cable)",
+                type = "weight_reps",
+                primaryMuscleGroup = "lats",
+                equipment = "machine",
+                isCustom = false,
+                source = ExerciseSource.HEVY
+            ),
+            ExerciseTemplateEntity(
+                id = "hevy_custom_unused",
+                title = "My Custom Tonal Row",
+                type = "weight_reps",
+                primaryMuscleGroup = "upper_back",
+                equipment = "other",
+                isCustom = true,
+                source = ExerciseSource.HEVY
+            ),
+            ExerciseTemplateEntity(
+                id = "hevy_builtin_unused",
+                title = "Bosu Ball Squat",
+                type = "bodyweight_reps",
+                primaryMuscleGroup = "quadriceps",
+                equipment = "none",
+                isCustom = false,
+                source = ExerciseSource.HEVY
+            )
+        )
+
+        val referenced = setOf("hevy_used_workout", "hevy_used_routine")
+
+        val filtered = com.traininghub.app.data.repository.TrainingSyncRepository.selectHevyTemplatesToImport(
+            fetchedTemplates = fetched,
+            referencedTemplateIds = referenced,
+            onlyUsedAndCustom = true
+        )
+        assertEquals(3, filtered.size)
+        assertTrue(filtered.any { it.id == "hevy_used_workout" })
+        assertTrue(filtered.any { it.id == "hevy_used_routine" })
+        assertTrue(filtered.any { it.id == "hevy_custom_unused" })
+        assertFalse(filtered.any { it.id == "hevy_builtin_unused" })
+
+        val fullCatalog = com.traininghub.app.data.repository.TrainingSyncRepository.selectHevyTemplatesToImport(
+            fetchedTemplates = fetched,
+            referencedTemplateIds = referenced,
+            onlyUsedAndCustom = false
+        )
+        assertEquals(4, fullCatalog.size)
+    }
 }
