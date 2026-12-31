@@ -100,9 +100,11 @@ import com.traininghub.app.ui.components.InteractiveLineChart
 import com.traininghub.app.ui.components.InteractiveStackedBarChart
 import com.traininghub.app.ui.components.LineChartPoint
 import com.traininghub.app.ui.components.LineChartSeries
+import com.traininghub.app.ui.components.SourceBadge
 import com.traininghub.app.ui.components.StackedBarEntry
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.components.WorkoutHrZonesSection
+import com.traininghub.app.ui.components.sourceBadgeLabel
 import com.traininghub.app.ui.theme.ChartPalette
 import kotlin.math.roundToInt
 
@@ -1962,20 +1964,9 @@ fun WorkoutLogCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (workout.source == "LOCAL") {
+                        if (sourceBadgeLabel(workout.source) != null) {
                             Spacer(Modifier.width(6.dp))
-                            Surface(
-                                color = ChartPalette.SeriesEmerald.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Local",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = ChartPalette.SeriesEmerald,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
+                            SourceBadge(source = workout.source)
                         }
                         if (isSharedToHealthConnect) {
                             Spacer(Modifier.width(6.dp))

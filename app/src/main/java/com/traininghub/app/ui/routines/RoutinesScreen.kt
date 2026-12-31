@@ -72,9 +72,9 @@ import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.hevy.HevyRoutineExerciseDto
 import com.traininghub.app.data.repository.AiCoachPromptMode
 import com.traininghub.app.data.repository.StarterRoutinesCatalog
-import com.traininghub.app.domain.model.ExerciseSource
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.toExerciseDrafts
+import com.traininghub.app.ui.components.SourceBadge
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.theme.ChartPalette
 
@@ -784,8 +784,6 @@ private fun RoutineCard(
             NetworkModule.json.decodeFromString<List<HevyRoutineExerciseDto>>(routine.exercisesJson)
         }.getOrDefault(emptyList())
     }
-    val isLocal = routine.source == ExerciseSource.LOCAL
-
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -813,20 +811,7 @@ private fun RoutineCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isLocal) {
-                        Surface(
-                            color = ChartPalette.SeriesEmerald.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = "Local",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = ChartPalette.SeriesEmerald,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    SourceBadge(source = routine.source)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(

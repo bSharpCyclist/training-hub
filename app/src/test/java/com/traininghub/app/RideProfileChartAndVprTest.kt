@@ -130,7 +130,7 @@ class RideProfileChartAndVprTest {
             rideId = "local_vpr_test",
             name = "Air-Bike 2 × 20s/40s",
             deviceAddress = "AA:BB:CC:DD:EE:FF",
-            deviceName = "REP-ABIKE-5500-02041",
+            deviceName = "REP-ABIKE-5500-00001",
             startLocalIso = "2026-12-28T07:00:00",
             startEpochMs = startMs,
             endEpochMs = startMs + 140_000L,

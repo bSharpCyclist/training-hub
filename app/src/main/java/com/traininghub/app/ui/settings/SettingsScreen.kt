@@ -1,7 +1,11 @@
 package com.traininghub.app.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -28,17 +32,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -74,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,9 +89,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
+import com.traininghub.app.BuildConfig
 import com.traininghub.app.TrainingConfig
 import com.traininghub.app.data.backup.BackupPreview
 import com.traininghub.app.data.backup.BackupRepository
+import com.traininghub.app.data.backup.CURRENT_DB_SCHEMA_VERSION
 import com.traininghub.app.data.backup.MIN_BACKUP_PASSPHRASE_LENGTH
 import com.traininghub.app.data.backup.RestoreMode
 import com.traininghub.app.data.ble.BleBikeStatusSnapshot
@@ -104,6 +114,7 @@ import com.traininghub.app.ui.HevyImportUiState
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.SectionCard
 import com.traininghub.app.ui.theme.ChartPalette
+import com.traininghub.app.ui.theme.LocalAppChromeColors
 
 data class SettingsUiState(
     val hevyApiKey: String = "",
@@ -207,6 +218,8 @@ fun SettingsScreen(
     onClearCache: () -> Unit
 ) {
     val context: Context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val chrome = LocalAppChromeColors.current
 
     var hevyKey by remember(state.hevyApiKey) { mutableStateOf(state.hevyApiKey) }
     var showHevyKey by remember { mutableStateOf(false) }
@@ -299,7 +312,22 @@ fun SettingsScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         com.traininghub.app.ui.components.TrainingHubTopBar(
             title = "Settings & Connections",
-            subtitle = "Credentials stay encrypted locally in Android Keystore"
+            subtitle = "Credentials stay encrypted locally in Android Keystore",
+            actions = {
+                Surface(
+                    color = chrome.navIndicator.copy(alpha = 0.75f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Text(
+                        text = formatVersionBadge(BuildConfig.VERSION_NAME, BuildConfig.DEBUG),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = chrome.headerIcon,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
         )
 
         LazyColumn(
@@ -1906,6 +1934,85 @@ fun SettingsScreen(
                 }
             }
 
+            // About Training Hub (App Version & Build Diagnostics)
+            item {
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "About Training Hub",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Version ${formatVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.DEBUG)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Local DB schema v$CURRENT_DB_SCHEMA_VERSION · 100% local-first · MIT License",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Package: ${BuildConfig.APPLICATION_ID}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val text = buildVersionDiagnosticsText(
+                                    versionName = BuildConfig.VERSION_NAME,
+                                    versionCode = BuildConfig.VERSION_CODE,
+                                    dbSchemaVersion = CURRENT_DB_SCHEMA_VERSION,
+                                    isDebug = BuildConfig.DEBUG,
+                                    androidRelease = Build.VERSION.RELEASE ?: "unknown",
+                                    sdkInt = Build.VERSION.SDK_INT
+                                )
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("Training Hub Version", text))
+                                Toast.makeText(context, "Copied version info", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Version")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching { uriHandler.openUri(TrainingConfig.GITHUB_REPO_URL) }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("GitHub")
+                        }
+                    }
+                }
+            }
+
             item { Spacer(Modifier.height(24.dp)) }
         }
     }
@@ -2476,4 +2583,26 @@ private fun ImportOptionCheckRow(
             color = MaterialTheme.colorScheme.onSurface
         )
     }
+}
+
+internal fun formatVersionBadge(versionName: String, isDebug: Boolean): String =
+    if (isDebug) "v$versionName · debug" else "v$versionName"
+
+internal fun formatVersionLabel(versionName: String, versionCode: Int, isDebug: Boolean): String =
+    buildString {
+        append("v$versionName (Build $versionCode)")
+        if (isDebug) append(" · Debug")
+    }
+
+internal fun buildVersionDiagnosticsText(
+    versionName: String,
+    versionCode: Int,
+    dbSchemaVersion: Int,
+    isDebug: Boolean,
+    androidRelease: String,
+    sdkInt: Int
+): String = buildString {
+    append("Training Hub v$versionName (Build $versionCode)")
+    if (isDebug) append(" · Debug")
+    append(" · DB v$dbSchemaVersion · Android $androidRelease (API $sdkInt)")
 }

@@ -1,17 +1,20 @@
 package com.traininghub.app
 
 /**
- * Central training configuration.
- * Keep future tweaks (like adding Trap Bar Deadlift to MAIN_LIFTS or adjusting
- * air-bike sprint targets) in this one file.
+ * Central training defaults and integration constants.
+ * Most user-facing settings (including Main Lifts, Max HR, athlete notes,
+ * Tonal pack, and voice modes) are configurable directly inside the app;
+ * values here define fresh-install defaults and air-bike sprint thresholds.
  */
 object TrainingConfig {
+    const val GITHUB_REPO_URL = "https://github.com/bSharpCyclist/training-hub"
+
     const val LB_PER_KG = 2.20462262185
     const val KG_PER_LB = 1.0 / LB_PER_KG
 
     /**
-     * Exact Hevy exercise title -> short display label for Main Lift Progress.
-     * Order here controls legend and summary table order.
+     * Default exercise title -> short display label for Main Lift Progress on fresh installs.
+     * Users can customize their tracked Main Lifts directly on the Dashboard.
      */
     val MAIN_LIFTS: LinkedHashMap<String, String> = linkedMapOf(
         "Bench Press (Barbell)" to "Bench",
