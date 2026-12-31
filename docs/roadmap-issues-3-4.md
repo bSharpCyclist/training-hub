@@ -3,6 +3,8 @@
 
 > **Context:** Issues #5 (REP Strive Air Bike BLE), #6 (Garmin BLE HRM), #7 (Health Connect), and #9 (Encrypted Backup & Restore) are already complete. This plan builds directly on those foundations so Hevy, Wahoo, and Strava can be cleanly retired while preserving 100% of historical data.
 
+> **Status: Shipped (`v1.0.9`–`v1.0.15`).** Phases 1–5 are complete and live in the app, followed by Dashboard customization & full history screens (`v1.0.14`) and new-user onboarding, Hevy CSV/API import, Tonal Equipment Pack toggle, and Health Connect HR fallback (`v1.0.15`). This document is kept as architectural reference along with deferred notes for Option B (on-device LAN MCP) and Option C (cloud-bridged MCP).
+
 ---
 
 ## 1. Locked-In Design Decisions

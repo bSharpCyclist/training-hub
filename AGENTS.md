@@ -1,9 +1,11 @@
 # Training Hub — Agent Instructions (`AGENTS.md`)
 
 ## Project Overview
-- **App:** Native Android personal training hub (`com.traininghub.app`) built with **Kotlin, Jetpack Compose, Material 3, and Room SQLite** (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`).
-- **Integrations:** Hevy Pro API, Strava Personal API, Gemini AI Coach, direct Garmin/BLE Heart Rate Strap (`0x180D`), direct REP Strive Air Bike BLE FTMS (`0x1826`), and bidirectional Google Health / Android Health Connect.
-- **Local-First:** All API keys, OAuth tokens, and user preferences are encrypted on-device in `SecureCredentialStore` (`AES-256-GCM`). No external backend server.
+- **App:** Standalone, local-first native Android strength & conditioning app (`com.traininghub.app`) built with **Kotlin, Jetpack Compose, Material 3, and Room SQLite** (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`).
+- **Core Features:** Native Strength Workout Runner (rest timer, unilateral L/R tracking, deduplicated PRs, per-exercise volume, crash-proof checkpointing, HR + Exercise Timeline Overlay), Local Exercise Library (155 curated exercises incl. optional 40-exercise Tonal pack, custom exercises, rename/merge, smart volume math), Local Routines/Folders & Starter Packs, Hands-Free Voice Logging (3 trigger modes + offline parser + optional Gemini fallback + Coach voice dictation), Customizable Dashboard & Full History screens, and Encrypted Portable Backup & Restore (Google Drive SAF / Quick Share).
+- **Hardware & Ecosystem Integrations:** Direct Garmin/BLE Heart Rate Strap (`0x180D` + `0x180F`), direct REP Strive Air Bike BLE FTMS (`0x1826`), bidirectional Google Health / Android Health Connect (including historical HR fallback), in-app Gemini AI Coach, and Multi-LLM Share & Import Bridge (Claude, ChatGPT, Gemini consumer apps).
+- **Optional Migration / Import Paths:** Hevy CSV import (Free & Pro), one-time selective Hevy Pro API import (auto-disconnect recommended), and optional Strava Personal API legacy ride import. No external fitness API is required to use the app.
+- **Local-First Security:** All optional API keys, OAuth tokens, and user preferences are encrypted on-device in `SecureCredentialStore` (`AES-256-GCM`). No external backend server or telemetry.
 
 ## Required Development, Testing & Release Workflow
 Always follow this workflow when implementing a GitHub issue or feature:
@@ -11,7 +13,7 @@ Always follow this workflow when implementing a GitHub issue or feature:
 1. **Branch off latest `main`:**
    - Pull `main` and create a feature branch (e.g., `feat/issue-<N>-<short-slug>`). Do not commit feature changes directly to `main`.
 2. **Bump version in `app/build.gradle.kts`:**
-   - Increment `versionCode` by 1 and bump `versionName` (e.g., `1.0.6` -> `1.0.7`).
+   - Increment `versionCode` by 1 and bump `versionName` (e.g., `1.0.15` -> `1.0.16`).
 3. **Verify locally before pushing:**
    - Run `./gradlew testDebugUnitTest assembleDebug`.
    - **Skip local release signing.** Production signing credentials live in GitHub Actions Secrets (`ANDROID_KEYSTORE_*`) used by `.github/workflows/release.yml`. Never ask the user to upload `release.jks` or paste keystore passwords.
@@ -29,16 +31,16 @@ Always follow this workflow when implementing a GitHub issue or feature:
    - Watch `.github/workflows/release.yml` finish and verify that `TrainingHub-v<versionName>-release.apk` is attached to the GitHub Release.
 
 ## Database & User Data Guardrails
-- `TrainingHubDatabase` is currently at **version 5** (`MIGRATION_1_2` through `MIGRATION_4_5`).
+- `TrainingHubDatabase` is currently at **version 6** (`MIGRATION_1_2` through `MIGRATION_5_6`).
 - Any schema change **must**:
-  1. Increment the Room DB version in `TrainingHubDatabase.kt`.
-  2. Provide a **lossless** `Migration(old, new)` (never use destructive fallback migrations).
+  1. Increment the Room DB version in `TrainingHubDatabase.kt` and update `CURRENT_DB_SCHEMA_VERSION` in `BackupModels.kt`.
+  2. Provide a **lossless** `Migration(old, new)` (never use destructive fallback migrations for shipped schema changes).
   3. Verify exact SQL (`CREATE TABLE` / `CREATE INDEX` / `ALTER TABLE`) against KSP-generated `TrainingHubDatabase_Impl.java`.
   4. Add or extend migration verification tests in `app/src/test/java/com/traininghub/app/DatabaseMigrationTest.kt`.
-- Cloud sync resets / cache clears must **never** delete locally recorded user data (`hr_sessions`, `local_rides`, `hc_exports`) or `SecureCredentialStore` keys/settings.
+- Cloud sync resets / cache clears must **never** delete locally recorded user data (`source = 'LOCAL'` rows in `workouts`, `workout_sets`, `routines`, `routine_folders`, `exercise_templates`, `body_measurements`, plus `hr_sessions`, `local_rides`, `hc_exports`) or `SecureCredentialStore` keys/settings.
 
 ## Hardware & Domain Notes (Do Not Regress)
-- **REP Strive Air Bike (`REP-ABIKE-5500-02041`, FTMS `0x1826`):**
+- **REP Strive Air Bike (`REP-ABIKE-5500-00001` in test fixtures, FTMS `0x1826`):**
   - `0x2AD2` (`flags = 0x0BFC`) broadcasts Speed, Cadence, Avg Cadence, Distance, VPR Resistance, Power, Avg Power, Calories, Bike HR, and Elapsed Time.
   - Firmware reports `0x2AD6` as `10..250 inc 10` while sending unscaled discrete integer VPR levels (`1..8`) in `0x2AD2`. Keep `FtmsIndoorBikeParser.scaleResistanceLevel` and its hardware-packet regression test in `FtmsAirBikeTest.kt` intact.
 - **Dual BLE Concurrency:**
@@ -46,7 +48,12 @@ Always follow this workflow when implementing a GitHub issue or feature:
 - **Air-Bike Interval Engine (`AirBikeIntervalEngine`):**
   - Schedule is strictly `Warm-up -> (Sprint -> Easy) x N -> Cool-down` (every sprint `1..N`, including the final sprint, is followed by its configured `EASY` recovery segment with 3-2-1 countdown and phase transition cues).
 - **Air-Bike Targets (`TrainingConfig.kt`):** `80 rpm` target (green highlight) and `85 rpm` level-up signal.
-- **Health Connect:** Keep bidirectional sync intact (reads sleep/stages, RHR, overnight HRV RMSSD, steps/calories, body composition, external workouts; writes lifting workouts with exercises, air-bike rides with VPR/distance/calories, and 1 Hz HR streams).
+- **Smart Volume & Unilateral Tracking:**
+  - Preserve historical imported Hevy volume via `LEGACY_HEVY`.
+  - Keep `PER_HAND_BILATERAL` (`(W × 2) × reps`) and `UNILATERAL_SINGLE_SIDE` (`W × reps` per set, numbered `1L/1R`, `2L/2R`, auto-starting rest only after both Left and Right sides complete) intact.
+- **Tonal Equipment Pack (`showTonalEquipmentPack`):**
+  - Defaults to `false` for clean onboarding of non-Tonal users; never hide Tonal exercises that already have logged workout history or routine usage.
+- **Health Connect:** Keep bidirectional sync intact (reads sleep/stages, RHR, overnight HRV RMSSD, steps/calories, body composition, external workouts, and historical workout HR fallback; writes lifting workouts with exercises, air-bike rides with VPR/distance/calories, and 1 Hz HR streams).
 
 ## Cloud VM Build Tips
 - JDK and Android SDK (`/opt/android-sdk`, including `android-36` and `build-tools/35.0.0`) are preinstalled in the cloud VM.

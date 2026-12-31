@@ -114,7 +114,7 @@ class FtmsAirBikeTest {
 
     @Test
     fun `parseIndoorBikeData decodes real REP Strive console packet with 0x2AD6 10-250 inc 10 and unscaled VPR 4`() {
-        // Exact 0x2AD6 descriptor captured from REP-ABIKE-5500-02041: raw 10..250 inc 10
+        // Exact 0x2AD6 descriptor captured from REP-ABIKE-5500-00001: raw 10..250 inc 10
         val repRangeBytes = ByteArrayOutputStream().apply {
             writeUInt16LE(this, 10)
             writeUInt16LE(this, 250)
@@ -125,7 +125,7 @@ class FtmsAirBikeTest {
         assertEquals(25.0, range.maxLevel, 0.001)
         assertEquals(1.0, range.increment, 0.001)
 
-        // Exact 0x2AD2 notification captured from REP-ABIKE-5500-02041 at VPR level 4
+        // Exact 0x2AD2 notification captured from REP-ABIKE-5500-00001 at VPR level 4
         val rawHex = "FC 0B 8C 05 2C 00 2E 00 D5 01 00 04 00 16 00 13 00 01 00 FF FF FF 41 7A 00"
         val payload = rawHex.split(" ").map { it.toInt(16).toByte() }.toByteArray()
 

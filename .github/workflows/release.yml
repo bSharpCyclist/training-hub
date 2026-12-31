@@ -68,7 +68,9 @@ jobs:
           if [ -n "$APKSIGNER" ]; then
             CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK_SRC")"
             echo "$CERT_INFO"
-            echo "$CERT_INFO" | grep -qi "94f4266a8c67a7bfff953e789cb321b3b8b082d136394efe37640b5e29d31927"
+            if [ "${GITHUB_REPOSITORY}" = "bSharpCyclist/training-hub" ]; then
+              echo "$CERT_INFO" | grep -qi "94f4266a8c67a7bfff953e789cb321b3b8b082d136394efe37640b5e29d31927"
+            fi
           fi
 
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
