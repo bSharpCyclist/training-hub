@@ -308,6 +308,14 @@ class SecureCredentialStore(context: Context) {
                 com.traininghub.app.domain.model.DashboardPreferencesCodec.encode(value)
         }
 
+    // --- Optional Tonal Equipment Pack (Issue #25) ---
+    val hasExplicitTonalPackPreference: Boolean
+        get() = prefs.contains(KEY_SHOW_TONAL_PACK)
+
+    var showTonalEquipmentPack: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_TONAL_PACK, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_TONAL_PACK, value).apply()
+
     fun exportPreferencesSnapshot(): com.traininghub.app.data.backup.BackupPreferencesSnapshot =
         com.traininghub.app.data.backup.BackupPreferencesSnapshot(
             stravaAthleteName = stravaAthleteName,
@@ -334,7 +342,8 @@ class SecureCredentialStore(context: Context) {
             lastSyncEpochMs = lastSyncEpochMs,
             lastStravaSyncEpochSec = lastStravaSyncEpochSec,
             lastSyncSummary = lastSyncSummary,
-            dashboardPreferencesJson = dashboardPreferencesJson
+            dashboardPreferencesJson = dashboardPreferencesJson,
+            showTonalEquipmentPack = if (hasExplicitTonalPackPreference) showTonalEquipmentPack else null
         )
 
     fun applyPreferencesSnapshot(
@@ -380,6 +389,9 @@ class SecureCredentialStore(context: Context) {
                 com.traininghub.app.domain.model.DashboardPreferencesCodec.decode(snapshot.dashboardPreferencesJson)
         } else if (!mergeOnly) {
             dashboardPreferencesJson = ""
+        }
+        if (snapshot.showTonalEquipmentPack != null) {
+            showTonalEquipmentPack = snapshot.showTonalEquipmentPack
         }
 
         if (mergeOnly) {
@@ -481,5 +493,6 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_VOICE_GEMINI_FALLBACK = "voice_gemini_fallback"
         private const val KEY_VOICE_REQUIRE_WAKE_WORD = "voice_require_wake_word"
         private const val KEY_DASHBOARD_PREFERENCES_JSON = "dashboard_preferences_json"
+        private const val KEY_SHOW_TONAL_PACK = "show_tonal_equipment_pack"
     }
 }

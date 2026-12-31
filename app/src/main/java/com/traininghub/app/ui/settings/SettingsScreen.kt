@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -93,10 +94,13 @@ import com.traininghub.app.data.ble.FtmsIndoorBikeParser
 import com.traininghub.app.data.healthconnect.HealthConnectAvailability
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.healthconnect.HealthConnectStatus
+import com.traininghub.app.data.importdata.CsvWeightUnit
 import com.traininghub.app.data.local.StravaBikeEntity
+import com.traininghub.app.data.repository.HevyApiImportOptions
 import com.traininghub.app.data.voice.VoiceSessionState
 import com.traininghub.app.data.voice.VoiceTriggerMode
 import com.traininghub.app.ui.BackupUiState
+import com.traininghub.app.ui.HevyImportUiState
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.dashboard.SectionCard
 import com.traininghub.app.ui.theme.ChartPalette
@@ -150,7 +154,15 @@ fun SettingsScreen(
     healthConnectStatus: HealthConnectStatus = HealthConnectStatus(),
     isSyncingHealthConnect: Boolean = false,
     backupUiState: BackupUiState = BackupUiState(),
+    hevyImportUiState: HevyImportUiState = HevyImportUiState(),
+    showTonalPack: Boolean = false,
     voiceState: VoiceSessionState = VoiceSessionState(),
+    onToggleTonalPack: (Boolean) -> Unit = {},
+    onInspectHevyCsvUri: (Uri) -> Unit = {},
+    onChangeHevyCsvWeightUnit: (CsvWeightUnit) -> Unit = {},
+    onConfirmHevyCsvImport: () -> Unit = {},
+    onDismissHevyCsvPreview: () -> Unit = {},
+    onImportFromHevyApi: (apiKey: String, options: HevyApiImportOptions) -> Unit = { _, _ -> },
     onSelectVoiceTriggerMode: (VoiceTriggerMode) -> Unit = {},
     onToggleVoiceReadback: (Boolean) -> Unit = {},
     onToggleVoiceGeminiFallback: (Boolean) -> Unit = {},
@@ -198,6 +210,12 @@ fun SettingsScreen(
 
     var hevyKey by remember(state.hevyApiKey) { mutableStateOf(state.hevyApiKey) }
     var showHevyKey by remember { mutableStateOf(false) }
+    var hevyImportWorkouts by remember { mutableStateOf(true) }
+    var hevyImportRoutines by remember { mutableStateOf(true) }
+    var hevyImportExercises by remember { mutableStateOf(true) }
+    var hevyOnlyUsedExercises by remember { mutableStateOf(true) }
+    var hevyImportMeasurements by remember { mutableStateOf(true) }
+    var hevyDisconnectAfterImport by remember { mutableStateOf(true) }
 
     var stravaId by remember(state.stravaClientId) { mutableStateOf(state.stravaClientId) }
     var stravaSecret by remember(state.stravaClientSecret) { mutableStateOf(state.stravaClientSecret) }
@@ -239,6 +257,14 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             onInspectBackupUri(uri)
+        }
+    }
+
+    val openHevyCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onInspectHevyCsvUri(uri)
         }
     }
 
@@ -1481,13 +1507,44 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. Legacy Cloud Sync (Hevy & Strava — Optional, collapsible)
+            // 6b. Exercise Catalog Equipment Pack (Tonal — Optional)
+            item {
+                SectionCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Tonal Equipment Pack",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (showTonalPack) {
+                                    "Enabled — showing 40 Tonal attachment exercises alongside general gym movements."
+                                } else {
+                                    "Hidden — showing general Barbell, Dumbbell, Cable, Machine & Bodyweight catalog. Any logged Tonal history stays visible."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = showTonalPack,
+                            onCheckedChange = onToggleTonalPack
+                        )
+                    }
+                }
+            }
+
+            // 7. Import Data & Migration (Hevy CSV, One-Time Hevy Pro API & Optional Strava)
             item {
                 val hevyConnected = state.hevyApiKey.isNotBlank()
                 val legacyStatusSummary = buildList {
-                    if (hevyConnected) add("Hevy connected")
+                    if (hevyConnected) add("Hevy key saved")
                     if (state.isStravaConnected) add("Strava connected")
-                }.joinToString(" · ").ifBlank { "Disconnected (standalone mode)" }
+                }.joinToString(" · ").ifBlank { "Standalone mode" }
 
                 SectionCard {
                     Row(
@@ -1498,18 +1555,18 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "7. Legacy Cloud Sync (Optional)",
+                                text = "7. Import Data & Migration (Optional)",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "Hevy & Strava import · $legacyStatusSummary",
+                                text = "Hevy CSV (Free/Pro), One-Time Hevy API & Strava · $legacyStatusSummary",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Icon(
                             imageVector = if (showLegacyCloudSync) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (showLegacyCloudSync) "Collapse legacy cloud sync" else "Expand legacy cloud sync",
+                            contentDescription = if (showLegacyCloudSync) "Collapse import options" else "Expand import options",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -1517,7 +1574,7 @@ fun SettingsScreen(
                     AnimatedVisibility(visible = showLegacyCloudSync) {
                         Column(modifier = Modifier.padding(top = 12.dp)) {
                             Text(
-                                text = "Training Hub works 100% standalone without Hevy or Strava. You can keep these connected to import history, or disconnect anytime — all imported workouts, rides, PRs, exercises, and routines stay preserved locally.",
+                                text = "Training Hub works 100% standalone with unlimited custom exercises. Migrating from Hevy? Import your workout history via CSV (works on Hevy Free!) or run a one-time Hevy Pro API import — everything stays stored locally on your device.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1526,13 +1583,67 @@ fun SettingsScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Spacer(Modifier.height(12.dp))
 
-                            // Hevy Pro API
+                            // Option 1: Hevy CSV Import (Free & Pro)
+                            Text(
+                                text = "Import from Hevy CSV (Free & Pro)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "In Hevy: Profile → Settings → Export & Import Data → Export Workouts (or Export Measurements). Pick the saved .csv file below — no Hevy Pro subscription or API key needed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    openHevyCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/*", "*/*"))
+                                },
+                                enabled = !hevyImportUiState.isBusy && !isSyncing,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (hevyImportUiState.isBusy) {
+                                        hevyImportUiState.busyMessage ?: "Reading CSV..."
+                                    } else {
+                                        "Pick Hevy CSV (workouts.csv / measurements.csv)"
+                                    }
+                                )
+                            }
+                            if (!hevyImportUiState.error.isNullOrBlank() && hevyImportUiState.preview == null) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = hevyImportUiState.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Heart rate note: Hevy CSV & API exports don't include HR streams. Connect Google Health / Health Connect above to automatically attach historical workout HR.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(12.dp))
+
+                            // Option 2: One-Time Hevy Pro API Import Wizard
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Hevy Pro API", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(
+                                    text = "One-Time Hevy Pro API Import",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 if (hevyConnected) {
                                     Icon(
                                         Icons.Default.CheckCircle,
-                                        contentDescription = "Connected",
+                                        contentDescription = "Key saved",
                                         tint = MaterialTheme.colorScheme.tertiary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -1540,7 +1651,7 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Optional historical import from hevy.com/settings?developer.",
+                                text = "Imports workouts, routines, folders, custom exercises & weigh-ins from hevy.com/settings?developer.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1562,15 +1673,68 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { onSaveHevyKey(hevyKey) }) {
-                                    Text("Save Key")
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ImportOptionCheckRow("Workouts & set history", hevyImportWorkouts) { hevyImportWorkouts = it }
+                                ImportOptionCheckRow("Routines & folders", hevyImportRoutines) { hevyImportRoutines = it }
+                                ImportOptionCheckRow("Exercise library & custom exercises", hevyImportExercises) { hevyImportExercises = it }
+                                if (hevyImportExercises) {
+                                    Column(modifier = Modifier.padding(start = 24.dp)) {
+                                        ImportOptionCheckRow(
+                                            "Only exercises used in workouts/routines (+ custom)",
+                                            hevyOnlyUsedExercises
+                                        ) { hevyOnlyUsedExercises = it }
+                                        Text(
+                                            text = if (hevyOnlyUsedExercises) {
+                                                "Keeps your library clean by skipping unused built-in Hevy exercises."
+                                            } else {
+                                                "Imports the full built-in Hevy exercise catalog in addition to your custom exercises."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
+                                        )
+                                    }
                                 }
+                                ImportOptionCheckRow("Bodyweight measurements", hevyImportMeasurements) { hevyImportMeasurements = it }
+                                ImportOptionCheckRow(
+                                    "Disconnect & clear API key after import (recommended)",
+                                    hevyDisconnectAfterImport
+                                ) { hevyDisconnectAfterImport = it }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            val anyHevyOption = hevyImportWorkouts || hevyImportRoutines || hevyImportExercises || hevyImportMeasurements
+                            Button(
+                                onClick = {
+                                    onImportFromHevyApi(
+                                        hevyKey,
+                                        HevyApiImportOptions(
+                                            importWorkouts = hevyImportWorkouts,
+                                            importRoutines = hevyImportRoutines,
+                                            importExercises = hevyImportExercises,
+                                            onlyUsedAndCustomExercises = hevyOnlyUsedExercises,
+                                            importBodyMeasurements = hevyImportMeasurements,
+                                            disconnectAfterImport = hevyDisconnectAfterImport
+                                        )
+                                    )
+                                },
+                                enabled = !isSyncing && (hevyKey.isNotBlank() || hevyConnected) && anyHevyOption,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isSyncing) "Importing from Hevy..." else "Import Selected from Hevy API")
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { onTestHevy(hevyKey) },
-                                    enabled = hevyKey.isNotBlank()
+                                    enabled = hevyKey.isNotBlank() && !isSyncing
                                 ) {
-                                    Text("Test")
+                                    Text("Test Key")
+                                }
+                                OutlinedButton(
+                                    onClick = { onSaveHevyKey(hevyKey) },
+                                    enabled = hevyKey.isNotBlank() && !isSyncing
+                                ) {
+                                    Text("Save Key")
                                 }
                                 if (hevyConnected) {
                                     TextButton(onClick = { showDisconnectHevyConfirm = true }) {
@@ -1585,7 +1749,7 @@ fun SettingsScreen(
 
                             // Strava Personal API
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Strava Personal API", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("Strava Personal API (Legacy Rides)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 if (state.isStravaConnected) {
                                     Icon(
                                         Icons.Default.CheckCircle,
@@ -1695,7 +1859,7 @@ fun SettingsScreen(
                             Spacer(Modifier.height(12.dp))
 
                             // Cloud Sync & Cache controls
-                            Text("Cloud Sync & Cache", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Sync Status & Local Cache", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Last sync: ${Formatters.syncTimestamp(state.lastSyncEpochMs)}",
@@ -1744,6 +1908,17 @@ fun SettingsScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    hevyImportUiState.preview?.let { preview ->
+        HevyCsvImportPreviewDialog(
+            preview = preview,
+            isBusy = hevyImportUiState.isBusy,
+            errorMessage = hevyImportUiState.error,
+            onSelectWeightUnit = onChangeHevyCsvWeightUnit,
+            onConfirmImport = onConfirmHevyCsvImport,
+            onDismiss = onDismissHevyCsvPreview
+        )
     }
 
     if (showDisconnectHevyConfirm) {
@@ -2277,4 +2452,28 @@ private fun RestoreBackupDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ImportOptionCheckRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
 }

@@ -71,6 +71,7 @@ import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.hevy.HevyRoutineExerciseDto
 import com.traininghub.app.data.repository.AiCoachPromptMode
+import com.traininghub.app.data.repository.StarterRoutinesCatalog
 import com.traininghub.app.domain.model.ExerciseSource
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.toExerciseDrafts
@@ -105,9 +106,12 @@ fun RoutinesScreen(
     onCopyPromptText: (text: String) -> Unit,
     onImportAiRoutineText: (rawText: String, onSuccess: () -> Unit) -> Unit,
     onReadClipboardText: () -> String?,
-    onAskGeminiToAdjust: (RoutineEntity, String) -> Unit
+    onAskGeminiToAdjust: (RoutineEntity, String) -> Unit,
+    onInstallStarterPack: (packId: String) -> Unit = {},
+    onOpenImportSettings: () -> Unit = {}
 ) {
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showStarterPacksDialog by remember { mutableStateOf(false) }
     var renamingFolder by remember { mutableStateOf<RoutineFolderEntity?>(null) }
     var deletingFolder by remember { mutableStateOf<RoutineFolderEntity?>(null) }
     var deletingRoutine by remember { mutableStateOf<RoutineEntity?>(null) }
@@ -348,14 +352,35 @@ fun RoutinesScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("No routines yet", style = MaterialTheme.typography.titleSmall)
-                            Spacer(Modifier.height(4.dp))
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Get started with routines", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "Use Share to AI above with Claude/Gemini/ChatGPT, ask the in-app Coach, or tap + to build a local routine manually.",
+                                text = "Load a ready-to-run starter pack, import your existing Hevy routines & history, generate one with AI Coach above, or tap + to build your own.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { showStarterPacksDialog = true },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Text("Starter Routines", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenImportSettings,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Text("Import Hevy", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -412,10 +437,86 @@ fun RoutinesScreen(
                         }
                     }
                 }
+                item(key = "starter_packs_footer_btn") {
+                    TextButton(
+                        onClick = { showStarterPacksDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("+ Add Starter Routine Pack")
+                    }
+                }
             }
 
             item { Spacer(Modifier.height(64.dp)) }
         }
+    }
+
+    if (showStarterPacksDialog) {
+        AlertDialog(
+            onDismissRequest = { showStarterPacksDialog = false },
+            title = {
+                Column {
+                    Text("Load Starter Routines")
+                    Text(
+                        text = "Pick a template split to add to your local routines. Every set, weight, and exercise is fully editable.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StarterRoutinesCatalog.PACKS.forEach { pack ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = pack.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = pack.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                pack.routines.forEach { spec ->
+                                    Text(
+                                        text = "• ${spec.title}: ${spec.subtitle}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        onInstallStarterPack(pack.id)
+                                        showStarterPacksDialog = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Add ${pack.title}")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showStarterPacksDialog = false }) { Text("Close") }
+            }
+        )
     }
 
     // Create Folder Dialog

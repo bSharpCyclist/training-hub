@@ -21,6 +21,11 @@ import com.traininghub.app.data.ble.HrRecordingController
 import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
 import com.traininghub.app.data.healthconnect.HealthConnectStatus
+import com.traininghub.app.data.importdata.CsvWeightUnit
+import com.traininghub.app.data.importdata.HevyCsvImportPlan
+import com.traininghub.app.data.importdata.HevyCsvImportPreview
+import com.traininghub.app.data.importdata.HevyImportRepository
+import com.traininghub.app.data.importdata.ParsedHevyCsvDocument
 import com.traininghub.app.data.local.BodyMeasurementEntity
 import com.traininghub.app.data.local.CoachMessageEntity
 import com.traininghub.app.data.local.CoachThreadEntity
@@ -38,7 +43,9 @@ import com.traininghub.app.data.repository.AiCoachBridge
 import com.traininghub.app.data.repository.AiCoachPromptMode
 import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
+import com.traininghub.app.data.repository.HevyApiImportOptions
 import com.traininghub.app.data.repository.RoutineRepository
+import com.traininghub.app.data.repository.StarterRoutinesCatalog
 import com.traininghub.app.data.repository.TrainingSyncRepository
 import com.traininghub.app.data.voice.VoiceSessionController
 import com.traininghub.app.data.voice.VoiceSessionState
@@ -86,6 +93,13 @@ data class BackupUiState(
     val restoreError: String? = null
 )
 
+data class HevyImportUiState(
+    val isBusy: Boolean = false,
+    val busyMessage: String? = null,
+    val preview: HevyCsvImportPreview? = null,
+    val error: String? = null
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
     private val dao: TrainingDao,
@@ -102,7 +116,8 @@ class MainViewModel(
     private val activeWorkoutController: ActiveWorkoutController,
     private val voiceController: VoiceSessionController,
     private val healthConnectRepo: HealthConnectRepository,
-    private val backupRepo: BackupRepository
+    private val backupRepo: BackupRepository,
+    private val hevyImportRepo: HevyImportRepository
 ) : ViewModel() {
 
     private val _activeThreadId = MutableStateFlow("main_coach_thread")
@@ -111,6 +126,8 @@ class MainViewModel(
     private val _userMaxHrBpm = MutableStateFlow(credentials.userMaxHrBpm)
     private val _dashboardPreferences = MutableStateFlow(credentials.dashboardLayoutPreferences)
     val dashboardPreferences: StateFlow<DashboardLayoutPreferences> = _dashboardPreferences.asStateFlow()
+    private val _showTonalEquipmentPack = MutableStateFlow(credentials.showTonalEquipmentPack)
+    val showTonalEquipmentPack: StateFlow<Boolean> = _showTonalEquipmentPack.asStateFlow()
     private var userManuallyDisconnectedHr: Boolean = false
     private var userManuallyDisconnectedBike: Boolean = false
 
@@ -135,6 +152,11 @@ class MainViewModel(
     private val _backupUiState = MutableStateFlow(BackupUiState())
     val backupUiState: StateFlow<BackupUiState> = _backupUiState.asStateFlow()
     private var pendingRestoreEnvelope: BackupEnvelope? = null
+
+    private val _hevyImportUiState = MutableStateFlow(HevyImportUiState())
+    val hevyImportUiState: StateFlow<HevyImportUiState> = _hevyImportUiState.asStateFlow()
+    private var pendingCsvDocument: Pair<String, ParsedHevyCsvDocument>? = null
+    private var pendingCsvPlan: HevyCsvImportPlan? = null
 
     val coachThreads: StateFlow<List<CoachThreadEntity>> = dao.observeCoachThreads()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -222,6 +244,19 @@ class MainViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    val visibleExerciseTemplates: StateFlow<List<ExerciseTemplateEntity>> = combine(
+        exerciseTemplates,
+        _showTonalEquipmentPack,
+        exercisePrSummaries
+    ) { templates, showTonal, prs ->
+        val usedIds = prs.entries.filter { it.value.totalSessions > 0 }.map { it.key }.toSet()
+        ExerciseLibraryRepository.filterVisibleTemplates(
+            templates = templates,
+            showTonalPack = showTonal,
+            usedTemplateIds = usedIds
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     private val _selectedExerciseId = MutableStateFlow<String?>(null)
     val activeExerciseDetail: StateFlow<ExerciseDetailData?> = combine(
         _selectedExerciseId,
@@ -290,6 +325,7 @@ class MainViewModel(
         // Seed curated Free Weight / Bodyweight / Tonal catalog & classify legacy Hevy templates once
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { exerciseLibraryRepo.ensureSeededAndClassified() }
+            _showTonalEquipmentPack.value = credentials.showTonalEquipmentPack
         }
 
         // Open the most recently updated saved Coach thread if any exist
@@ -410,6 +446,7 @@ class MainViewModel(
 
     fun hasAnyApiConfigured(): Boolean =
         credentials.hevyApiKey.isNotBlank() ||
+            credentials.geminiApiKey.isNotBlank() ||
             credentials.isStravaConnected ||
             credentials.hasSavedBikeDevice ||
             credentials.hasSavedHrDevice ||
@@ -1544,6 +1581,7 @@ class MainViewModel(
                 // Refresh all in-memory ViewModel / controller state from newly restored store & DB
                 _userMaxHrBpm.value = credentials.userMaxHrBpm
                 _dashboardPreferences.value = credentials.dashboardLayoutPreferences
+                _showTonalEquipmentPack.value = credentials.showTonalEquipmentPack
                 airBikeRecorder.reloadSavedConfig()
                 healthConnectRepo.refreshStatus()
                 val latestThread = withContext(Dispatchers.IO) {
@@ -1591,6 +1629,159 @@ class MainViewModel(
                         restoreError = err.message ?: "Restore failed."
                     )
                 }
+            }
+        }
+    }
+
+    // --- Hevy CSV & One-Time Hevy API Import, Tonal Pack & Starter Routines (Issue #25) ---
+
+    fun setShowTonalEquipmentPack(enabled: Boolean) {
+        credentials.showTonalEquipmentPack = enabled
+        _showTonalEquipmentPack.value = enabled
+        _exerciseStatusBanner.value = if (enabled) {
+            "Tonal equipment pack enabled (40 Tonal exercises added to library)."
+        } else {
+            "Tonal equipment pack hidden (any Tonal exercises you've logged remain visible)."
+        }
+    }
+
+    fun inspectHevyCsvUri(uri: Uri) {
+        if (_hevyImportUiState.value.isBusy) return
+        viewModelScope.launch {
+            _hevyImportUiState.value = HevyImportUiState(isBusy = true, busyMessage = "Reading Hevy CSV...")
+            hevyImportRepo.parseCsvUri(uri).onSuccess { (fileName, doc) ->
+                val plan = hevyImportRepo.previewImport(fileName, doc, doc.detectedWeightUnit)
+                pendingCsvDocument = fileName to doc
+                pendingCsvPlan = plan
+                _hevyImportUiState.value = HevyImportUiState(preview = plan.preview)
+            }.onFailure { err ->
+                pendingCsvDocument = null
+                pendingCsvPlan = null
+                val msg = err.message ?: "Could not parse CSV file."
+                _hevyImportUiState.value = HevyImportUiState(error = msg)
+                _settingsState.update { it.copy(statusBanner = msg) }
+            }
+        }
+    }
+
+    fun changeHevyCsvWeightUnit(unit: CsvWeightUnit) {
+        val docPair = pendingCsvDocument ?: return
+        viewModelScope.launch {
+            val plan = hevyImportRepo.previewImport(docPair.first, docPair.second, unit)
+            pendingCsvPlan = plan
+            _hevyImportUiState.update { it.copy(preview = plan.preview, error = null) }
+        }
+    }
+
+    fun confirmHevyCsvImport() {
+        val plan = pendingCsvPlan ?: return
+        if (_hevyImportUiState.value.isBusy) return
+        viewModelScope.launch {
+            _hevyImportUiState.update { it.copy(isBusy = true, busyMessage = "Importing Hevy data...", error = null) }
+            hevyImportRepo.commitImportPlan(plan).onSuccess { result ->
+                pendingCsvDocument = null
+                pendingCsvPlan = null
+                val summary = result.toSummaryString()
+                _hevyImportUiState.value = HevyImportUiState()
+                _syncBanner.value = summary
+                _settingsState.update { it.copy(statusBanner = summary) }
+            }.onFailure { err ->
+                val msg = err.message ?: "Hevy CSV import failed."
+                _hevyImportUiState.update { it.copy(isBusy = false, busyMessage = null, error = msg) }
+            }
+        }
+    }
+
+    fun dismissHevyCsvPreview() {
+        if (_hevyImportUiState.value.isBusy) return
+        pendingCsvDocument = null
+        pendingCsvPlan = null
+        _hevyImportUiState.value = HevyImportUiState()
+    }
+
+    fun importFromHevyApi(apiKeyInput: String, options: HevyApiImportOptions) {
+        if (_isSyncing.value) return
+        val trimmedKey = apiKeyInput.trim().ifBlank { credentials.hevyApiKey.trim() }
+        if (trimmedKey.isBlank()) {
+            _settingsState.update { it.copy(statusBanner = "Enter your Hevy Pro API key first.") }
+            return
+        }
+        if (!options.hasAnySelected()) {
+            _settingsState.update { it.copy(statusBanner = "Select at least one data type to import.") }
+            return
+        }
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _syncBanner.value = null
+            _settingsState.update { it.copy(statusBanner = "Importing selected data from Hevy...") }
+            try {
+                if (!options.disconnectAfterImport) {
+                    credentials.hevyApiKey = trimmedKey
+                }
+                val res = syncRepo.syncHevy(
+                    forceFull = true,
+                    options = options,
+                    apiKeyOverride = trimmedKey
+                )
+                val summary = res.toSummaryString()
+                credentials.lastSyncEpochMs = System.currentTimeMillis()
+                credentials.lastSyncSummary = summary
+                _syncBanner.value = summary
+                _settingsState.update {
+                    it.copy(
+                        hevyApiKey = credentials.hevyApiKey,
+                        lastSyncEpochMs = credentials.lastSyncEpochMs,
+                        lastSyncSummary = summary,
+                        statusBanner = summary
+                    )
+                }
+            } catch (e: Exception) {
+                val msg = "Hevy API import failed: ${e.message ?: e.javaClass.simpleName}"
+                _syncBanner.value = msg
+                _settingsState.update { it.copy(statusBanner = msg) }
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun installStarterRoutinePack(packId: String) {
+        val pack = StarterRoutinesCatalog.PACKS.firstOrNull { it.id == packId } ?: return
+        viewModelScope.launch {
+            try {
+                val existingRoutines = withContext(Dispatchers.IO) { dao.getAllRoutines() }
+                val existingTitles = existingRoutines.map { it.title.trim().lowercase() }.toSet()
+                val existingFolders = withContext(Dispatchers.IO) { dao.getAllRoutineFolders() }
+                val folder = existingFolders.firstOrNull { it.title.equals("Starter Routines", ignoreCase = true) }
+                    ?: routineRepo.createLocalFolder("Starter Routines").getOrNull()
+                val allTemplates = withContext(Dispatchers.IO) { dao.getAllExerciseTemplates() }
+
+                var created = 0
+                var skipped = 0
+                for (spec in pack.routines) {
+                    if (spec.title.trim().lowercase() in existingTitles) {
+                        skipped++
+                        continue
+                    }
+                    val draft = StarterRoutinesCatalog.toRoutineDraft(
+                        spec = spec,
+                        availableTemplates = allTemplates,
+                        folderId = folder?.id
+                    )
+                    if (routineRepo.saveLocalRoutine(draft).isSuccess) {
+                        created++
+                    }
+                }
+                _routineBanner.value = when {
+                    created > 0 && skipped > 0 ->
+                        "Added $created starter routine${if (created == 1) "" else "s"} from ${pack.title} ($skipped already existed)."
+                    created > 0 ->
+                        "Added $created starter routine${if (created == 1) "" else "s"} from ${pack.title}."
+                    else ->
+                        "All routines in ${pack.title} are already in your library."
+                }
+            } catch (e: Exception) {
+                _routineBanner.value = "Could not load starter routines: ${e.message ?: "unknown error"}"
             }
         }
     }
@@ -2072,7 +2263,8 @@ class MainViewModel(
         private val activeWorkoutController: ActiveWorkoutController,
         private val voiceController: VoiceSessionController,
         private val healthConnectRepo: HealthConnectRepository,
-        private val backupRepo: BackupRepository
+        private val backupRepo: BackupRepository,
+        private val hevyImportRepo: HevyImportRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2091,7 +2283,8 @@ class MainViewModel(
                 activeWorkoutController = activeWorkoutController,
                 voiceController = voiceController,
                 healthConnectRepo = healthConnectRepo,
-                backupRepo = backupRepo
+                backupRepo = backupRepo,
+                hevyImportRepo = hevyImportRepo
             ) as T
         }
     }

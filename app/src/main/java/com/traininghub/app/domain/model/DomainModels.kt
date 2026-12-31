@@ -119,7 +119,8 @@ data class RideDetailData(
 enum class HrDataSource {
     NONE,
     STRAVA,
-    BLE_STRAP
+    BLE_STRAP,
+    HEALTH_CONNECT
 }
 
 data class HrStreamPoint(

@@ -35,11 +35,24 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
+data class HevyApiImportOptions(
+    val importWorkouts: Boolean = true,
+    val importRoutines: Boolean = true,
+    val importExercises: Boolean = true,
+    val onlyUsedAndCustomExercises: Boolean = true,
+    val importBodyMeasurements: Boolean = true,
+    val disconnectAfterImport: Boolean = false
+) {
+    fun hasAnySelected(): Boolean =
+        importWorkouts || importRoutines || importExercises || importBodyMeasurements
+}
+
 data class SyncResult(
     val hevyWorkoutsSynced: Int = 0,
     val hevyTemplatesSynced: Int = 0,
     val hevyMeasurementsSynced: Int = 0,
     val hevyRoutinesSynced: Int = 0,
+    val hevyDisconnectedAfterImport: Boolean = false,
     val stravaRidesSynced: Int = 0,
     val stravaStreamsFetched: Int = 0,
     val stravaLiftHrSynced: Int = 0,
@@ -47,8 +60,16 @@ data class SyncResult(
 ) {
     fun toSummaryString(): String {
         val parts = mutableListOf<String>()
-        if (hevyWorkoutsSynced > 0 || hevyRoutinesSynced > 0) {
-            parts += "Hevy: $hevyWorkoutsSynced workouts, $hevyRoutinesSynced routines"
+        val hevyBits = mutableListOf<String>()
+        if (hevyWorkoutsSynced > 0) hevyBits += "$hevyWorkoutsSynced workouts"
+        if (hevyRoutinesSynced > 0) hevyBits += "$hevyRoutinesSynced routines"
+        if (hevyTemplatesSynced > 0) hevyBits += "$hevyTemplatesSynced exercises"
+        if (hevyMeasurementsSynced > 0) hevyBits += "$hevyMeasurementsSynced weigh-ins"
+        if (hevyBits.isNotEmpty()) {
+            val suffix = if (hevyDisconnectedAfterImport) " (key cleared)" else ""
+            parts += "Hevy: ${hevyBits.joinToString(", ")}$suffix"
+        } else if (hevyDisconnectedAfterImport) {
+            parts += "Hevy import complete (key cleared)"
         }
         if (stravaRidesSynced > 0 || stravaStreamsFetched > 0 || stravaLiftHrSynced > 0) {
             parts += "Strava: $stravaRidesSynced rides ($stravaStreamsFetched streams), $stravaLiftHrSynced lift HRs"
@@ -135,12 +156,19 @@ class TrainingSyncRepository(
         result
     }
 
-    suspend fun syncHevy(forceFull: Boolean = false): SyncResult = withContext(Dispatchers.IO) {
-        val apiKey = credentials.hevyApiKey
+    suspend fun syncHevy(
+        forceFull: Boolean = false,
+        options: HevyApiImportOptions = HevyApiImportOptions(),
+        apiKeyOverride: String? = null
+    ): SyncResult = withContext(Dispatchers.IO) {
+        val apiKey = (apiKeyOverride ?: credentials.hevyApiKey).trim()
         require(apiKey.isNotBlank()) { "Hevy Pro API key is not configured." }
+        require(options.hasAnySelected()) { "Select at least one category to import." }
         val errors = mutableListOf<String>()
 
-        // 1. Exercise templates (needed for exact Hevy exercise types like bodyweight_weighted)
+        // 1. Fetch Hevy exercise templates into memory first so workouts/routines get exact
+        // Hevy exercise types (e.g. bodyweight_weighted) without blindly dumping ~400+ unused
+        // built-in Hevy catalog exercises into the local library when onlyUsedAndCustomExercises is on.
         val existingTemplates = dao.getAllExerciseTemplates()
         val existingById = existingTemplates.associateBy { it.id }
         val templateTypeById = existingTemplates.associate { it.id to it.type }.toMutableMap()
@@ -148,9 +176,11 @@ class TrainingSyncRepository(
         var syncedTemplatesCount = 0
 
         val hasHevyTemplates = existingTemplates.any { it.source == com.traininghub.app.domain.model.ExerciseSource.HEVY }
-        if (forceFull || !hasHevyTemplates) {
+        val shouldFetchTemplates = (options.importExercises && (forceFull || !hasHevyTemplates)) ||
+            (forceFull && (options.importWorkouts || options.importRoutines))
+        val fetchedTemplates = mutableListOf<ExerciseTemplateEntity>()
+        if (shouldFetchTemplates) {
             try {
-                val fetchedTemplates = mutableListOf<ExerciseTemplateEntity>()
                 var page = 1
                 var pageCount = 1
                 while (page <= pageCount && page <= 50) {
@@ -184,132 +214,195 @@ class TrainingSyncRepository(
                     }
                     page++
                 }
-                if (fetchedTemplates.isNotEmpty()) {
-                    dao.upsertExerciseTemplates(fetchedTemplates)
-                    syncedTemplatesCount = fetchedTemplates.size
-                }
             } catch (e: Exception) {
-                errors += "Exercise templates: ${e.message}"
+                if (options.importExercises) {
+                    errors += "Exercise templates: ${e.message}"
+                }
             }
         }
 
         // 2. Body measurements (dated weigh-ins for Hevy-accurate volume; never overwrite local entries)
         var measurementsCount = 0
-        try {
-            val localBwDates = dao.getAllBodyMeasurements()
-                .filter { it.source == com.traininghub.app.domain.model.ExerciseSource.LOCAL }
-                .map { it.date }
-                .toSet()
-            val fetchedBw = mutableListOf<BodyMeasurementEntity>()
+        if (options.importBodyMeasurements) {
+            try {
+                val localBwDates = dao.getAllBodyMeasurements()
+                    .filter { it.source == com.traininghub.app.domain.model.ExerciseSource.LOCAL }
+                    .map { it.date }
+                    .toSet()
+                val fetchedBw = mutableListOf<BodyMeasurementEntity>()
+                var page = 1
+                var pageCount = 1
+                while (page <= pageCount && page <= 50) {
+                    val resp = hevyApi.getBodyMeasurements(apiKey, page = page, pageSize = 10)
+                    pageCount = resp.pageCount.coerceAtLeast(1)
+                    resp.bodyMeasurements.forEach { m ->
+                        val kg = m.weightKg
+                        if (m.date.length >= 10 && kg != null && kg > 0.0) {
+                            val day = m.date.take(10)
+                            if (day !in localBwDates) {
+                                fetchedBw += BodyMeasurementEntity(
+                                    date = day,
+                                    weightKg = kg,
+                                    weightLb = kg * TrainingConfig.LB_PER_KG,
+                                    source = com.traininghub.app.domain.model.ExerciseSource.HEVY
+                                )
+                            }
+                        }
+                    }
+                    page++
+                }
+                if (fetchedBw.isNotEmpty()) {
+                    dao.upsertBodyMeasurements(fetchedBw)
+                    measurementsCount = fetchedBw.size
+                }
+            } catch (e: Exception) {
+                errors += "Body measurements: ${e.message}"
+            }
+        }
+
+        // 3. Workouts (incremental: stop once we hit a full page of already-known workouts)
+        val workoutsToSave = mutableListOf<WorkoutEntity>()
+        var importedWorkoutSets: List<WorkoutSetEntity> = emptyList()
+        val referencedTemplateIds = mutableSetOf<String>()
+        if (options.importWorkouts) {
+            val existingWorkoutIds = if (forceFull) emptySet() else dao.getAllWorkoutIds().toSet()
+            val setsToSave = mutableListOf<WorkoutSetEntity>()
+
             var page = 1
             var pageCount = 1
-            while (page <= pageCount && page <= 50) {
-                val resp = hevyApi.getBodyMeasurements(apiKey, page = page, pageSize = 10)
+            while (page <= pageCount && page <= 60) {
+                val resp = hevyApi.getWorkouts(apiKey, page = page, pageSize = 10)
                 pageCount = resp.pageCount.coerceAtLeast(1)
-                resp.bodyMeasurements.forEach { m ->
-                    val kg = m.weightKg
-                    if (m.date.length >= 10 && kg != null && kg > 0.0) {
-                        val day = m.date.take(10)
-                        if (day !in localBwDates) {
-                            fetchedBw += BodyMeasurementEntity(
-                                date = day,
-                                weightKg = kg,
-                                weightLb = kg * TrainingConfig.LB_PER_KG,
-                                source = com.traininghub.app.domain.model.ExerciseSource.HEVY
+                var allAlreadyKnown = resp.workouts.isNotEmpty()
+                for (w in resp.workouts) {
+                    if (w.id !in existingWorkoutIds) {
+                        allAlreadyKnown = false
+                    }
+                    val startMs = parseIsoToEpochMs(w.startTime)
+                    val endMs = parseIsoToEpochMs(w.endTime).let { if (it > 0) it else startMs }
+                    workoutsToSave += WorkoutEntity(
+                        id = w.id,
+                        title = w.title.ifBlank { "Workout" },
+                        description = w.description,
+                        startTimeIso = w.startTime,
+                        endTimeIso = w.endTime,
+                        startEpochMs = startMs,
+                        endEpochMs = endMs,
+                        updatedAtIso = w.updatedAt,
+                        source = com.traininghub.app.domain.model.ExerciseSource.HEVY
+                    )
+                    for (ex in w.exercises) {
+                        ex.exerciseTemplateId?.takeIf { it.isNotBlank() }?.let { referencedTemplateIds += it }
+                        val exType = ex.exerciseTemplateId?.let { templateTypeById[it] }
+                            ?: templateTypeByTitle[ex.title]
+                        for (s in ex.sets) {
+                            setsToSave += WorkoutSetEntity(
+                                id = "${w.id}_${ex.index}_${s.index}",
+                                workoutId = w.id,
+                                workoutTitle = w.title.ifBlank { "Workout" },
+                                startTimeIso = w.startTime,
+                                endTimeIso = w.endTime,
+                                startEpochMs = startMs,
+                                endEpochMs = endMs,
+                                exerciseIndex = ex.index,
+                                exerciseTitle = ex.title,
+                                exerciseTemplateId = ex.exerciseTemplateId,
+                                exerciseType = exType,
+                                exerciseNotes = ex.notes,
+                                setIndex = s.index,
+                                setType = s.type.lowercase(),
+                                weightKg = s.weightKg,
+                                reps = s.reps,
+                                rpe = s.rpe,
+                                durationSeconds = s.durationSeconds,
+                                distanceMeters = s.distanceMeters,
+                                loadBasis = com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key
                             )
                         }
                     }
                 }
+                // Always fetch page 1 to catch recent edits, stop on subsequent pages if all known
+                if (!forceFull && page >= 2 && allAlreadyKnown) break
                 page++
             }
-            if (fetchedBw.isNotEmpty()) {
-                dao.upsertBodyMeasurements(fetchedBw)
-                measurementsCount = fetchedBw.size
+            if (workoutsToSave.isNotEmpty()) {
+                // Preserve any custom per-exercise volume rules the user explicitly applied to past sets
+                val existingSetsById = dao.getSetsForWorkouts(workoutsToSave.map { it.id })
+                    .associateBy { it.id }
+                val mergedSets = setsToSave.map { incoming ->
+                    val prev = existingSetsById[incoming.id]
+                    if (prev != null && prev.loadBasis != com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key) {
+                        incoming.copy(
+                            loadBasis = prev.loadBasis,
+                            bodyweightFactor = prev.bodyweightFactor
+                        )
+                    } else {
+                        incoming
+                    }
+                }
+                dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
+                importedWorkoutSets = mergedSets
             }
-        } catch (e: Exception) {
-            errors += "Body measurements: ${e.message}"
         }
 
-        // 3. Workouts (incremental: stop once we hit a full page of already-known workouts)
-        val existingWorkoutIds = if (forceFull) emptySet() else dao.getAllWorkoutIds().toSet()
-        val workoutsToSave = mutableListOf<WorkoutEntity>()
-        val setsToSave = mutableListOf<WorkoutSetEntity>()
+        // 4. Routine Folders & Routines
+        var routinesCount = 0
+        if (options.importRoutines) {
+            try {
+                val (count, routineTemplateIds) = syncHevyRoutinesAndFoldersInternal(apiKey)
+                routinesCount = count
+                referencedTemplateIds += routineTemplateIds
+            } catch (e: Exception) {
+                errors += "Routines: ${e.message}"
+            }
+        }
 
-        var page = 1
-        var pageCount = 1
-        while (page <= pageCount && page <= 60) {
-            val resp = hevyApi.getWorkouts(apiKey, page = page, pageSize = 10)
-            pageCount = resp.pageCount.coerceAtLeast(1)
-            var allAlreadyKnown = resp.workouts.isNotEmpty()
-            for (w in resp.workouts) {
-                if (w.id !in existingWorkoutIds) {
-                    allAlreadyKnown = false
-                }
-                val startMs = parseIsoToEpochMs(w.startTime)
-                val endMs = parseIsoToEpochMs(w.endTime).let { if (it > 0) it else startMs }
-                workoutsToSave += WorkoutEntity(
-                    id = w.id,
-                    title = w.title.ifBlank { "Workout" },
-                    description = w.description,
-                    startTimeIso = w.startTime,
-                    endTimeIso = w.endTime,
-                    startEpochMs = startMs,
-                    endEpochMs = endMs,
-                    updatedAtIso = w.updatedAt,
-                    source = com.traininghub.app.domain.model.ExerciseSource.HEVY
-                )
-                for (ex in w.exercises) {
-                    val exType = ex.exerciseTemplateId?.let { templateTypeById[it] }
-                        ?: templateTypeByTitle[ex.title]
-                    for (s in ex.sets) {
-                        setsToSave += WorkoutSetEntity(
-                            id = "${w.id}_${ex.index}_${s.index}",
-                            workoutId = w.id,
-                            workoutTitle = w.title.ifBlank { "Workout" },
-                            startTimeIso = w.startTime,
-                            endTimeIso = w.endTime,
-                            startEpochMs = startMs,
-                            endEpochMs = endMs,
-                            exerciseIndex = ex.index,
-                            exerciseTitle = ex.title,
-                            exerciseTemplateId = ex.exerciseTemplateId,
-                            exerciseType = exType,
-                            exerciseNotes = ex.notes,
-                            setIndex = s.index,
-                            setType = s.type.lowercase(),
-                            weightKg = s.weightKg,
-                            reps = s.reps,
-                            rpe = s.rpe,
-                            durationSeconds = s.durationSeconds,
-                            distanceMeters = s.distanceMeters,
-                            loadBasis = com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key
-                        )
+        // 5. Save Hevy exercise templates (filtered to used + custom by default)
+        if (fetchedTemplates.isNotEmpty()) {
+            // Also include any templates already referenced in local Room workouts/routines
+            // (e.g., if the user imports workouts first and exercises in a second pass).
+            dao.getAllSets().forEach { s ->
+                s.exerciseTemplateId?.takeIf { it.isNotBlank() }?.let { referencedTemplateIds += it }
+            }
+            dao.getAllRoutines().forEach { r ->
+                runCatching {
+                    json.decodeFromString<List<HevyRoutineExerciseDto>>(r.exercisesJson)
+                }.getOrDefault(emptyList()).forEach { ex ->
+                    if (ex.exerciseTemplateId.isNotBlank()) {
+                        referencedTemplateIds += ex.exerciseTemplateId
                     }
                 }
             }
-            // Always fetch page 1 to catch recent edits, stop on subsequent pages if all known
-            if (!forceFull && page >= 2 && allAlreadyKnown) break
-            page++
-        }
-        if (workoutsToSave.isNotEmpty()) {
-            // Preserve any custom per-exercise volume rules the user explicitly applied to past sets
-            val existingSetsById = dao.getSetsForWorkouts(workoutsToSave.map { it.id })
-                .associateBy { it.id }
-            val mergedSets = setsToSave.map { incoming ->
-                val prev = existingSetsById[incoming.id]
-                if (prev != null && prev.loadBasis != com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key) {
-                    incoming.copy(
-                        loadBasis = prev.loadBasis,
-                        bodyweightFactor = prev.bodyweightFactor
-                    )
-                } else {
-                    incoming
+
+            if (options.importExercises) {
+                val templatesToSave = selectHevyTemplatesToImport(
+                    fetchedTemplates = fetchedTemplates,
+                    referencedTemplateIds = referencedTemplateIds,
+                    onlyUsedAndCustom = options.onlyUsedAndCustomExercises
+                )
+                if (templatesToSave.isNotEmpty()) {
+                    dao.upsertExerciseTemplates(templatesToSave)
+                    syncedTemplatesCount += templatesToSave.size
+                }
+            } else if (options.importWorkouts || options.importRoutines) {
+                // Workouts/routines were imported without the full library toggle — still fill in
+                // exact Hevy metadata for any newly referenced template IDs missing locally.
+                val missingReferenced = fetchedTemplates.filter {
+                    it.id in referencedTemplateIds && it.id !in existingById
+                }
+                if (missingReferenced.isNotEmpty()) {
+                    dao.upsertExerciseTemplates(missingReferenced)
+                    syncedTemplatesCount += missingReferenced.size
                 }
             }
-            dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
+        }
+
+        // 6. Backfill any remaining template IDs referenced in imported workout sets that weren't
+        // returned by /v1/exercise_templates (e.g. deleted custom exercises).
+        if (importedWorkoutSets.isNotEmpty()) {
             val missingTemplates = ExerciseCatalogClassifier.backfillMissingTemplatesFromSets(
                 existingTemplates = dao.getAllExerciseTemplates(),
-                allSets = mergedSets
+                allSets = importedWorkoutSets
             )
             if (missingTemplates.isNotEmpty()) {
                 dao.upsertExerciseTemplates(missingTemplates)
@@ -317,12 +410,11 @@ class TrainingSyncRepository(
             }
         }
 
-        // 4. Routine Folders & Routines
-        var routinesCount = 0
-        try {
-            syncHevyRoutinesAndFolders(apiKey).also { routinesCount = it }
-        } catch (e: Exception) {
-            errors += "Routines: ${e.message}"
+        val disconnected = if (options.disconnectAfterImport && errors.isEmpty()) {
+            credentials.hevyApiKey = ""
+            true
+        } else {
+            false
         }
 
         SyncResult(
@@ -330,11 +422,17 @@ class TrainingSyncRepository(
             hevyTemplatesSynced = syncedTemplatesCount,
             hevyMeasurementsSynced = measurementsCount,
             hevyRoutinesSynced = routinesCount,
+            hevyDisconnectedAfterImport = disconnected,
             errors = errors
         )
     }
 
     suspend fun syncHevyRoutinesAndFolders(apiKey: String = credentials.hevyApiKey): Int =
+        syncHevyRoutinesAndFoldersInternal(apiKey).first
+
+    private suspend fun syncHevyRoutinesAndFoldersInternal(
+        apiKey: String
+    ): Pair<Int, Set<String>> =
         withContext(Dispatchers.IO) {
             val folders = mutableListOf<RoutineFolderEntity>()
             var fPage = 1
@@ -361,12 +459,18 @@ class TrainingSyncRepository(
             if (foldersToUpsert.isNotEmpty()) dao.upsertRoutineFolders(foldersToUpsert)
 
             val routines = mutableListOf<RoutineEntity>()
+            val referencedTemplateIds = mutableSetOf<String>()
             var rPage = 1
             var rPages = 1
             while (rPage <= rPages && rPage <= 30) {
                 val resp = hevyApi.getRoutines(apiKey, page = rPage, pageSize = 10)
                 rPages = resp.pageCount.coerceAtLeast(1)
                 resp.routines.forEach { r ->
+                    r.exercises.forEach { ex ->
+                        if (ex.exerciseTemplateId.isNotBlank()) {
+                            referencedTemplateIds += ex.exerciseTemplateId
+                        }
+                    }
                     routines += RoutineEntity(
                         id = r.id,
                         title = r.title,
@@ -386,7 +490,7 @@ class TrainingSyncRepository(
             val routinesToUpsert = routines.filterNot { it.id in localRoutineIds }
             dao.clearHevyRoutines()
             if (routinesToUpsert.isNotEmpty()) dao.upsertRoutines(routinesToUpsert)
-            routinesToUpsert.size
+            routinesToUpsert.size to referencedTemplateIds
         }
 
     suspend fun syncStrava(forceFull: Boolean = false): SyncResult = withContext(Dispatchers.IO) {
@@ -643,6 +747,24 @@ class TrainingSyncRepository(
     }
 
     companion object {
+        /**
+         * Filters fetched Hevy catalog templates for local import.
+         *
+         * When [onlyUsedAndCustom] is true (default), keeps only exercises referenced in the
+         * user's workouts or routines plus all user-created custom exercises (`isCustom == true`),
+         * avoiding cluttering the library with ~400+ unused built-in Hevy catalog items.
+         */
+        fun selectHevyTemplatesToImport(
+            fetchedTemplates: List<ExerciseTemplateEntity>,
+            referencedTemplateIds: Set<String>,
+            onlyUsedAndCustom: Boolean
+        ): List<ExerciseTemplateEntity> {
+            if (!onlyUsedAndCustom) return fetchedTemplates
+            return fetchedTemplates.filter { template ->
+                template.isCustom || template.id in referencedTemplateIds
+            }
+        }
+
         fun parseIsoToEpochMs(iso: String?): Long {
             if (iso.isNullOrBlank()) return 0L
             return runCatching { Instant.parse(iso).toEpochMilli() }

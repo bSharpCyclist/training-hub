@@ -7,6 +7,7 @@ import com.traininghub.app.data.ble.BleBikeClient
 import com.traininghub.app.data.ble.BleConnectionManager
 import com.traininghub.app.data.ble.HrRecordingController
 import com.traininghub.app.data.healthconnect.HealthConnectRepository
+import com.traininghub.app.data.importdata.HevyImportRepository
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingHubDatabase
 import com.traininghub.app.data.remote.NetworkModule
@@ -49,6 +50,8 @@ class TrainingHubApp : Application() {
     lateinit var healthConnectRepository: HealthConnectRepository
         private set
     lateinit var backupRepository: BackupRepository
+        private set
+    lateinit var hevyImportRepository: HevyImportRepository
         private set
 
     override fun onCreate() {
@@ -125,6 +128,10 @@ class TrainingHubApp : Application() {
             context = this,
             database = database,
             credentials = credentials
+        )
+        hevyImportRepository = HevyImportRepository(
+            context = this,
+            dao = database.trainingDao()
         )
     }
 }

@@ -221,7 +221,13 @@ fun DashboardScreen(
         ) {
             if (!hasAnyApiConfigured) {
                 item(key = "onboarding") {
-                    SetupOnboardingCard(onOpenSettings = onOpenSettings)
+                    SetupOnboardingCard(
+                        onStartWorkout = {
+                            if (isWorkoutActive) onOpenActiveWorkout()
+                            else showStartWorkoutDialog = true
+                        },
+                        onOpenSettings = onOpenSettings
+                    )
                 }
             }
 
@@ -795,7 +801,10 @@ private fun QuickAirBikeLauncherCard(
 }
 
 @Composable
-private fun SetupOnboardingCard(onOpenSettings: () -> Unit) {
+private fun SetupOnboardingCard(
+    onStartWorkout: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         shape = RoundedCornerShape(14.dp),
@@ -809,15 +818,22 @@ private fun SetupOnboardingCard(onOpenSettings: () -> Unit) {
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Start logging strength workouts right away, or pair your Garmin HR strap, REP Strive Air Bike, Google Health, and Gemini AI Coach in Settings.",
+                text = "100% standalone and local-first — start logging strength workouts right away, load starter routines in the Routines tab, or import your Hevy history (free CSV or Pro API) and pair BLE sensors / Health Connect in Settings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = onOpenSettings) {
-                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Open Settings")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onStartWorkout) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Start Workout")
+                }
+                OutlinedButton(onClick = onOpenSettings) {
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import / Settings")
+                }
             }
         }
     }
@@ -1984,7 +2000,11 @@ fun WorkoutLogCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                     if (workout.avgHr != null) {
-                        val hrPrefix = if (workout.hrSource == HrDataSource.BLE_STRAP) "BLE HR " else "HR "
+                        val hrPrefix = when (workout.hrSource) {
+                            HrDataSource.BLE_STRAP -> "BLE HR "
+                            HrDataSource.HEALTH_CONNECT -> "HC HR "
+                            else -> "HR "
+                        }
                         Text(
                             text = "$hrPrefix${workout.avgHr}/${workout.maxHr ?: "—"}",
                             style = MaterialTheme.typography.labelSmall,

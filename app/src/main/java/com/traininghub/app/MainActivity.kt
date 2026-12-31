@@ -112,7 +112,8 @@ class MainActivity : ComponentActivity() {
             activeWorkoutController = app.activeWorkoutController,
             voiceController = app.voiceSessionController,
             healthConnectRepo = app.healthConnectRepository,
-            backupRepo = app.backupRepository
+            backupRepo = app.backupRepository,
+            hevyImportRepo = app.hevyImportRepository
         )
     }
 
@@ -274,6 +275,8 @@ private fun TrainingHubRoot(
     val isSyncingHealthConnect by viewModel.isSyncingHealthConnect.collectAsState()
     val sharingHealthConnectKey by viewModel.sharingHealthConnectKey.collectAsState()
     val backupUiState by viewModel.backupUiState.collectAsState()
+    val hevyImportUiState by viewModel.hevyImportUiState.collectAsState()
+    val showTonalPack by viewModel.showTonalEquipmentPack.collectAsState()
     val coachThreads by viewModel.coachThreads.collectAsState()
     val activeThreadId by viewModel.activeThreadId.collectAsState()
     val coachMessages by viewModel.coachMessages.collectAsState()
@@ -282,7 +285,7 @@ private fun TrainingHubRoot(
     val coachPrefill by viewModel.coachPrefill.collectAsState()
     val folders by viewModel.routineFolders.collectAsState()
     val routines by viewModel.routines.collectAsState()
-    val templates by viewModel.exerciseTemplates.collectAsState()
+    val templates by viewModel.visibleExerciseTemplates.collectAsState()
     val bodyMeasurements by viewModel.bodyMeasurements.collectAsState()
     val exercisePrSummaries by viewModel.exercisePrSummaries.collectAsState()
     val activeExerciseDetail by viewModel.activeExerciseDetail.collectAsState()
@@ -735,6 +738,12 @@ private fun TrainingHubRoot(
                         onAskGeminiToAdjust = { routine, folderName ->
                             viewModel.prepareAdjustRoutineCoachPrompt(routine, folderName)
                             navigateToTab(MainTab.Coach)
+                        },
+                        onInstallStarterPack = { packId ->
+                            viewModel.installStarterRoutinePack(packId)
+                        },
+                        onOpenImportSettings = {
+                            navigateToTab(MainTab.Settings)
                         }
                     )
                 }
@@ -842,6 +851,8 @@ private fun TrainingHubRoot(
                         templates = templates,
                         prSummaries = exercisePrSummaries,
                         statusMessage = exerciseStatusBanner,
+                        showTonalPack = showTonalPack,
+                        onToggleTonalPack = { enabled -> viewModel.setShowTonalEquipmentPack(enabled) },
                         onBack = { navController.popBackStack() },
                         onSelectExercise = { exId ->
                             viewModel.openExerciseDetail(exId)
@@ -973,7 +984,15 @@ private fun TrainingHubRoot(
                         healthConnectStatus = healthConnectStatus,
                         isSyncingHealthConnect = isSyncingHealthConnect,
                         backupUiState = backupUiState,
+                        hevyImportUiState = hevyImportUiState,
+                        showTonalPack = showTonalPack,
                         voiceState = voiceState,
+                        onToggleTonalPack = { enabled -> viewModel.setShowTonalEquipmentPack(enabled) },
+                        onInspectHevyCsvUri = { uri -> viewModel.inspectHevyCsvUri(uri) },
+                        onChangeHevyCsvWeightUnit = { unit -> viewModel.changeHevyCsvWeightUnit(unit) },
+                        onConfirmHevyCsvImport = { viewModel.confirmHevyCsvImport() },
+                        onDismissHevyCsvPreview = { viewModel.dismissHevyCsvPreview() },
+                        onImportFromHevyApi = { key, options -> viewModel.importFromHevyApi(key, options) },
                         onSelectVoiceTriggerMode = { viewModel.setVoiceTriggerMode(it) },
                         onToggleVoiceReadback = { viewModel.setVoiceReadbackEnabled(it) },
                         onToggleVoiceGeminiFallback = { viewModel.setVoiceGeminiFallbackEnabled(it) },

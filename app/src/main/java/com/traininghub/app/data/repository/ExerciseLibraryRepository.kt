@@ -119,6 +119,24 @@ class ExerciseLibraryRepository(
             changes += toInsert.size
         }
 
+        // 3. Auto-detect Tonal equipment pack for existing users who already have Tonal history
+        if (!credentials.hasExplicitTonalPackPreference) {
+            val allAfterSeed = dao.getAllExerciseTemplates()
+            val tonalTemplateIds = allAfterSeed
+                .filter { it.equipment.equals(ExerciseEquipment.TONAL.key, ignoreCase = true) }
+                .map { it.id }
+                .toSet()
+            val hasTonalHistory = allSets.any { s ->
+                (s.exerciseTemplateId != null && s.exerciseTemplateId in tonalTemplateIds) ||
+                    s.exerciseTitle.contains("tonal", ignoreCase = true)
+            } || allAfterSeed.any {
+                it.source != ExerciseSource.SEED && it.equipment.equals(ExerciseEquipment.TONAL.key, ignoreCase = true)
+            }
+            if (hasTonalHistory) {
+                credentials.showTonalEquipmentPack = true
+            }
+        }
+
         if (credentials.exerciseCatalogSeedVersion < CURRENT_SEED_VERSION) {
             credentials.exerciseCatalogSeedVersion = CURRENT_SEED_VERSION
         }
@@ -394,5 +412,22 @@ class ExerciseLibraryRepository(
     companion object {
         const val SEED_ASSET_FILE = "seed_exercises.json"
         const val CURRENT_SEED_VERSION = 3
+
+        /**
+         * Filters out unused seeded Tonal exercises when [showTonalPack] is disabled.
+         * Never hides custom/imported Tonal exercises or any exercise with logged history.
+         */
+        fun filterVisibleTemplates(
+            templates: List<ExerciseTemplateEntity>,
+            showTonalPack: Boolean,
+            usedTemplateIds: Set<String> = emptySet()
+        ): List<ExerciseTemplateEntity> {
+            if (showTonalPack) return templates
+            return templates.filterNot { tpl ->
+                tpl.source == ExerciseSource.SEED &&
+                    tpl.equipment.equals(ExerciseEquipment.TONAL.key, ignoreCase = true) &&
+                    tpl.id !in usedTemplateIds
+            }
+        }
     }
 }
