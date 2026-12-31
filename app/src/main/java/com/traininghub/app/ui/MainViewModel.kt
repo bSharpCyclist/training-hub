@@ -49,6 +49,8 @@ import com.traininghub.app.data.workout.CompletedWorkoutSummary
 import com.traininghub.app.data.workout.WorkoutCommand
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
+import com.traininghub.app.domain.model.DashboardLayoutPreferences
+import com.traininghub.app.domain.model.DashboardSectionId
 import com.traininghub.app.domain.model.ExerciseDetailData
 import com.traininghub.app.domain.model.ExerciseEquipment
 import com.traininghub.app.domain.model.ExercisePrSummary
@@ -57,6 +59,7 @@ import com.traininghub.app.domain.model.MuscleGroup
 import com.traininghub.app.domain.model.RideDetailData
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.TonalAttachment
+import com.traininghub.app.domain.model.TrackedMainLift
 import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.Formatters
@@ -106,6 +109,8 @@ class MainViewModel(
     val activeThreadId: StateFlow<String> = _activeThreadId.asStateFlow()
 
     private val _userMaxHrBpm = MutableStateFlow(credentials.userMaxHrBpm)
+    private val _dashboardPreferences = MutableStateFlow(credentials.dashboardLayoutPreferences)
+    val dashboardPreferences: StateFlow<DashboardLayoutPreferences> = _dashboardPreferences.asStateFlow()
     private var userManuallyDisconnectedHr: Boolean = false
     private var userManuallyDisconnectedBike: Boolean = false
 
@@ -159,11 +164,19 @@ class MainViewModel(
         BaseTrainingInputs(sets, bw, rides, streams, liftHr)
     }
 
+    private val mainLiftConfigFlow = combine(
+        dao.observeExerciseTemplates(),
+        _dashboardPreferences
+    ) { templates, prefs ->
+        templates to prefs.trackedMainLifts
+    }
+
     val dashboardData: StateFlow<DashboardData> = combine(
         baseTrainingFlow,
         hrInputsFlow,
-        hcInputsFlow
-    ) { base, (hrSessions, localRides, maxHr), hc ->
+        hcInputsFlow,
+        mainLiftConfigFlow
+    ) { base, (hrSessions, localRides, maxHr), hc, (templates, trackedLifts) ->
         TrainingAnalyticsEngine.buildDashboard(
             sets = base.sets,
             bodyweights = base.bodyweights,
@@ -175,7 +188,9 @@ class MainViewModel(
             hcDaily = hc.daily,
             hcExercises = hc.exercises,
             hcExports = hc.exports,
-            localRides = localRides
+            localRides = localRides,
+            exerciseTemplates = templates,
+            trackedMainLifts = trackedLifts
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardData())
 
@@ -1528,6 +1543,7 @@ class MainViewModel(
 
                 // Refresh all in-memory ViewModel / controller state from newly restored store & DB
                 _userMaxHrBpm.value = credentials.userMaxHrBpm
+                _dashboardPreferences.value = credentials.dashboardLayoutPreferences
                 airBikeRecorder.reloadSavedConfig()
                 healthConnectRepo.refreshStatus()
                 val latestThread = withContext(Dispatchers.IO) {
@@ -1577,6 +1593,83 @@ class MainViewModel(
                 }
             }
         }
+    }
+
+    // --- Dashboard Layout & Configurable Main Lifts (Issue #24) ---
+
+    private fun persistDashboardPreferences(transform: (DashboardLayoutPreferences) -> DashboardLayoutPreferences) {
+        val next = transform(_dashboardPreferences.value).normalized()
+        credentials.dashboardLayoutPreferences = next
+        _dashboardPreferences.value = next
+    }
+
+    fun updateDashboardPreferences(updated: DashboardLayoutPreferences) {
+        persistDashboardPreferences { updated }
+    }
+
+    fun toggleDashboardSectionCollapsed(section: DashboardSectionId) {
+        persistDashboardPreferences { it.toggleSectionCollapsed(section) }
+    }
+
+    fun toggleDashboardSectionHidden(section: DashboardSectionId) {
+        persistDashboardPreferences { it.toggleSectionHidden(section) }
+    }
+
+    fun moveDashboardSection(section: DashboardSectionId, direction: Int) {
+        persistDashboardPreferences { it.moveSection(section, direction) }
+    }
+
+    fun setDashboardRecentCounts(
+        ridesCount: Int? = null,
+        workoutsCount: Int? = null,
+        hcActivitiesCount: Int? = null
+    ) {
+        persistDashboardPreferences { cur ->
+            cur.copy(
+                recentRidesCount = ridesCount ?: cur.recentRidesCount,
+                recentWorkoutsCount = workoutsCount ?: cur.recentWorkoutsCount,
+                recentHcActivitiesCount = hcActivitiesCount ?: cur.recentHcActivitiesCount
+            )
+        }
+    }
+
+    fun saveTrackedMainLifts(lifts: List<TrackedMainLift>) {
+        persistDashboardPreferences { cur ->
+            cur.copy(
+                trackedMainLifts = lifts.take(DashboardLayoutPreferences.MAX_TRACKED_MAIN_LIFTS),
+                hasCustomizedMainLifts = true
+            )
+        }
+    }
+
+    fun togglePinExerciseToMainLifts(template: ExerciseTemplateEntity) {
+        val current = _dashboardPreferences.value.trackedMainLifts
+        val existingIdx = current.indexOfFirst { lift ->
+            (lift.templateId != null && lift.templateId == template.id) ||
+                lift.exerciseTitle.equals(template.title, ignoreCase = true)
+        }
+        if (existingIdx >= 0) {
+            val updated = current.toMutableList().apply { removeAt(existingIdx) }
+            saveTrackedMainLifts(updated)
+            _exerciseStatusBanner.value = "Removed \"${template.title}\" from Dashboard Main Lifts."
+        } else {
+            if (current.size >= DashboardLayoutPreferences.MAX_TRACKED_MAIN_LIFTS) {
+                _exerciseStatusBanner.value =
+                    "Main Lifts supports up to ${DashboardLayoutPreferences.MAX_TRACKED_MAIN_LIFTS} exercises. Remove one on the Dashboard first."
+                return
+            }
+            val added = TrackedMainLift(
+                templateId = template.id,
+                exerciseTitle = template.title,
+                displayLabel = DashboardLayoutPreferences.suggestShortLabel(template.title)
+            )
+            saveTrackedMainLifts(current + added)
+            _exerciseStatusBanner.value = "Pinned \"${template.title}\" to Dashboard Main Lifts."
+        }
+    }
+
+    fun resetDashboardPreferencesToDefaults() {
+        persistDashboardPreferences { DashboardLayoutPreferences() }
     }
 
     // --- Exercise Library & Local Bodyweight Actions ---
@@ -1639,6 +1732,30 @@ class MainViewModel(
         viewModelScope.launch {
             exerciseLibraryRepo.mergeExercises(sourceId, targetId).onSuccess { merged ->
                 _selectedExerciseId.value = merged.targetTemplate.id
+                // Keep Dashboard Main Lifts pointing at the surviving target template if source was tracked
+                val curLifts = _dashboardPreferences.value.trackedMainLifts
+                val remapped = curLifts.map { lift ->
+                    if (lift.templateId == sourceId || lift.exerciseTitle.equals(merged.sourceTitle, ignoreCase = true)) {
+                        lift.copy(
+                            templateId = merged.targetTemplate.id,
+                            exerciseTitle = merged.targetTemplate.title,
+                            displayLabel = if (lift.displayLabel.equals(
+                                    DashboardLayoutPreferences.suggestShortLabel(merged.sourceTitle),
+                                    ignoreCase = true
+                                )
+                            ) {
+                                DashboardLayoutPreferences.suggestShortLabel(merged.targetTemplate.title)
+                            } else {
+                                lift.displayLabel
+                            }
+                        )
+                    } else {
+                        lift
+                    }
+                }
+                if (remapped != curLifts) {
+                    persistDashboardPreferences { it.copy(trackedMainLifts = remapped) }
+                }
                 val detailParts = buildList {
                     add("${merged.migratedSetsCount} sets migrated")
                     if (merged.updatedRoutinesCount > 0) add("${merged.updatedRoutinesCount} routine(s) updated")

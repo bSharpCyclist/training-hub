@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -103,7 +105,9 @@ fun ExerciseDetailScreen(
         newTitle: String?
     ) -> Unit,
     onMergeInto: (sourceId: String, targetId: String) -> Unit = { _, _ -> },
-    onToggleArchive: (id: String, archived: Boolean) -> Unit
+    onToggleArchive: (id: String, archived: Boolean) -> Unit,
+    isPinnedToMainLifts: Boolean = false,
+    onTogglePinToMainLifts: ((ExerciseTemplateEntity) -> Unit)? = null
 ) {
     if (detail == null) {
         Scaffold(
@@ -155,6 +159,20 @@ fun ExerciseDetailScreen(
                     }
                 },
                 actions = {
+                    val canPinMainLift = basis != LoadBasis.DURATION_ONLY && basis != LoadBasis.REPS_ONLY
+                    if (canPinMainLift && onTogglePinToMainLifts != null) {
+                        IconButton(onClick = { onTogglePinToMainLifts(tpl) }) {
+                            Icon(
+                                imageVector = if (isPinnedToMainLifts) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = if (isPinnedToMainLifts) {
+                                    "Unpin from Dashboard Main Lifts"
+                                } else {
+                                    "Pin to Dashboard Main Lifts"
+                                },
+                                tint = if (isPinnedToMainLifts) ChartPalette.SeriesGold else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     IconButton(onClick = { showCloneDialog = true }) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Clone to another equipment")
                     }

@@ -16,6 +16,7 @@ import com.traininghub.app.data.local.WorkoutSetEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.DashboardKpis
+import com.traininghub.app.domain.model.DashboardLayoutPreferences
 import com.traininghub.app.domain.model.ExerciseDetailData
 import com.traininghub.app.domain.model.ExerciseE1rmPoint
 import com.traininghub.app.domain.model.ExerciseHistorySession
@@ -36,6 +37,7 @@ import com.traininghub.app.domain.model.RideIntervalSummary
 import com.traininghub.app.domain.model.RideStreamPoint
 import com.traininghub.app.domain.model.RideSummaryRow
 import com.traininghub.app.domain.model.SprintDetail
+import com.traininghub.app.domain.model.TrackedMainLift
 import com.traininghub.app.domain.model.WeeklyStat
 import com.traininghub.app.domain.model.WorkoutExerciseDetail
 import com.traininghub.app.domain.model.WorkoutHrDetail
@@ -74,13 +76,23 @@ object TrainingAnalyticsEngine {
         hcExercises: List<HealthConnectExerciseEntity> = emptyList(),
         hcExports: List<HealthConnectExportEntity> = emptyList(),
         localRides: List<LocalRideEntity> = emptyList(),
+        exerciseTemplates: List<ExerciseTemplateEntity> = emptyList(),
+        trackedMainLifts: List<TrackedMainLift> = DashboardLayoutPreferences.DEFAULT_TRACKED_MAIN_LIFTS,
         nowEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DashboardData {
         val completedSets = sets.filter { it.isCompleted }
         val sortedBw = mergeBodyweights(bodyweights, hcDaily)
-        val liftPoints = computeMainLifts(completedSets)
-        val liftSummaries = computeMainLiftSummaries(liftPoints)
+        val resolvedLifts = resolveTrackedMainLifts(trackedMainLifts, exerciseTemplates)
+        val liftLabels = resolvedLifts.map { it.resolvedLabel }
+        val liftPoints = computeMainLifts(
+            sets = completedSets,
+            sortedBodyweights = sortedBw,
+            trackedLifts = trackedMainLifts,
+            exerciseTemplates = exerciseTemplates,
+            zoneId = zoneId
+        )
+        val liftSummaries = computeMainLiftSummaries(liftPoints, liftLabels)
 
         // Merge completed direct BLE air-bike rides with Strava rides (prefer local BLE if within ±5 min)
         val completedLocalRides = localRides.filter { !it.isInProgress && it.movingTimeSec >= 5 }
@@ -166,12 +178,14 @@ object TrainingAnalyticsEngine {
 
         return DashboardData(
             kpis = kpis,
+            trackedMainLiftLabels = liftLabels,
             mainLiftPoints = liftPoints,
             mainLiftSummaries = liftSummaries,
             weeklyStats = weekly,
             rideIntervals = rideIntervals,
             rideRows = rideRows,
             recentWorkouts = recentWorkouts,
+            allWorkouts = allWorkouts,
             unmatchedHrSessions = unmatchedHr,
             healthConnect = hcSummary,
             sharedToHealthConnectWorkoutIds = exportedWorkouts,
@@ -214,22 +228,100 @@ object TrainingAnalyticsEngine {
         return byDate.values.toList()
     }
 
+    private data class ResolvedTrackedLift(
+        val templateId: String?,
+        val currentTitle: String,
+        val storedTitle: String,
+        val resolvedLabel: String
+    )
+
+    private fun resolveTrackedMainLifts(
+        trackedLifts: List<TrackedMainLift>,
+        exerciseTemplates: List<ExerciseTemplateEntity>
+    ): List<ResolvedTrackedLift> {
+        val templatesById = exerciseTemplates.associateBy { it.id }
+        val preliminary = trackedLifts.map { lift ->
+            val currentTemplate = lift.templateId?.let { templatesById[it] }
+            val currentTitle = currentTemplate?.title ?: lift.exerciseTitle
+            val autoOld = DashboardLayoutPreferences.suggestShortLabel(lift.exerciseTitle)
+            val baseLabel = if (
+                currentTemplate != null &&
+                currentTemplate.title != lift.exerciseTitle &&
+                lift.displayLabel.equals(autoOld, ignoreCase = true)
+            ) {
+                DashboardLayoutPreferences.suggestShortLabel(currentTemplate.title)
+            } else {
+                lift.displayLabel.ifBlank { DashboardLayoutPreferences.suggestShortLabel(currentTitle) }
+            }
+            ResolvedTrackedLift(
+                templateId = lift.templateId?.takeIf { it.isNotBlank() },
+                currentTitle = currentTitle,
+                storedTitle = lift.exerciseTitle,
+                resolvedLabel = baseLabel
+            )
+        }
+        val labelCounts = preliminary.groupingBy { it.resolvedLabel.lowercase() }.eachCount()
+        val usedLabels = mutableSetOf<String>()
+        return preliminary.map { item ->
+            var candidate = if ((labelCounts[item.resolvedLabel.lowercase()] ?: 0) > 1) {
+                item.currentTitle
+            } else {
+                item.resolvedLabel
+            }
+            var suffix = 2
+            while (!usedLabels.add(candidate.lowercase())) {
+                candidate = "${item.currentTitle} ($suffix)"
+                suffix++
+            }
+            item.copy(resolvedLabel = candidate)
+        }
+    }
+
+    private fun matchTrackedLift(
+        set: WorkoutSetEntity,
+        resolvedLifts: List<ResolvedTrackedLift>
+    ): ResolvedTrackedLift? {
+        val setTplId = set.exerciseTemplateId?.takeIf { it.isNotBlank() }
+        // Pass 1: exact templateId match (survives any exercise rename)
+        if (setTplId != null) {
+            resolvedLifts.firstOrNull { it.templateId != null && it.templateId == setTplId }?.let { return it }
+        }
+        // Pass 2: case-insensitive title match against current or stored title
+        val title = set.exerciseTitle.trim()
+        return resolvedLifts.firstOrNull { lift ->
+            title.equals(lift.currentTitle, ignoreCase = true) ||
+                title.equals(lift.storedTitle, ignoreCase = true)
+        }
+    }
+
     /**
      * Epley e1RM = weight * (1 + reps / 30), with singles counted at actual weight.
-     * Excludes warm-ups and sets over 10 reps. Tracks barbell main lifts from TrainingConfig.
+     * Excludes warm-ups and sets over 10 reps. Tracks user-selected Main Lifts (any weighted exercise).
      */
-    fun computeMainLifts(sets: List<WorkoutSetEntity>): List<MainLiftPoint> {
+    fun computeMainLifts(
+        sets: List<WorkoutSetEntity>,
+        sortedBodyweights: List<BodyMeasurementEntity> = emptyList(),
+        trackedLifts: List<TrackedMainLift> = DashboardLayoutPreferences.DEFAULT_TRACKED_MAIN_LIFTS,
+        exerciseTemplates: List<ExerciseTemplateEntity> = emptyList(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<MainLiftPoint> {
+        val resolvedLifts = resolveTrackedMainLifts(trackedLifts, exerciseTemplates)
+        if (resolvedLifts.isEmpty()) return emptyList()
+
         val bestBySessionLift = linkedMapOf<String, Pair<Double, MainLiftPoint>>()
         for (s in sets) {
             if (!s.isCompleted) continue
-            val liftLabel = TrainingConfig.MAIN_LIFTS[s.exerciseTitle] ?: continue
-            if (s.setType.equals("warmup", ignoreCase = true)) continue
-            val kg = s.weightKg ?: continue
+            val matched = matchTrackedLift(s, resolvedLifts) ?: continue
+            val e1rm = computeSetE1rmLb(s, sortedBodyweights, zoneId) ?: continue
             val reps = s.reps ?: continue
-            if (kg <= 0.0 || reps < 1 || reps > TrainingConfig.MAX_E1RM_REPS) continue
-
-            val lb = kg * TrainingConfig.LB_PER_KG
-            val e1rm = if (reps == 1) lb else lb * (1.0 + reps / 30.0)
+            val loggedLb = (s.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
+            val topWeightLb = if (loggedLb > 0.0) {
+                loggedLb.roundToInt()
+            } else {
+                val effectiveLoad = if (reps == 1) e1rm else e1rm / (1.0 + reps / 30.0)
+                effectiveLoad.roundToInt()
+            }
+            val liftLabel = matched.resolvedLabel
             val key = "${s.workoutId}|$liftLabel"
             val existing = bestBySessionLift[key]
             if (existing == null || e1rm > existing.first) {
@@ -238,7 +330,7 @@ object TrainingAnalyticsEngine {
                     startEpochMs = s.startEpochMs,
                     startIso = s.startTimeIso,
                     lift = liftLabel,
-                    topWeightLb = lb.roundToInt(),
+                    topWeightLb = topWeightLb,
                     topReps = reps,
                     e1rmLb = e1rm.roundToInt()
                 )
@@ -249,8 +341,11 @@ object TrainingAnalyticsEngine {
             .sortedBy { it.startEpochMs }
     }
 
-    fun computeMainLiftSummaries(points: List<MainLiftPoint>): List<MainLiftSummary> {
-        return TrainingConfig.MAIN_LIFTS.values.mapNotNull { lift ->
+    fun computeMainLiftSummaries(
+        points: List<MainLiftPoint>,
+        liftOrder: List<String> = TrainingConfig.MAIN_LIFTS.values.toList()
+    ): List<MainLiftSummary> {
+        return liftOrder.mapNotNull { lift ->
             val rows = points.filter { it.lift == lift }
             if (rows.isEmpty()) return@mapNotNull null
             val top = rows.maxBy { it.e1rmLb }

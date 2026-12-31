@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,13 +78,18 @@ import com.traininghub.app.data.ble.BleHrStatusSnapshot
 import com.traininghub.app.data.ble.BlePermissionsHelper
 import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.local.BodyMeasurementEntity
+import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
+import com.traininghub.app.domain.model.DashboardLayoutPreferences
+import com.traininghub.app.domain.model.DashboardSectionId
+import com.traininghub.app.domain.model.ExercisePrSummary
 import com.traininghub.app.domain.model.HealthConnectRecoverySummary
 import com.traininghub.app.domain.model.HrDataSource
 import com.traininghub.app.domain.model.MainLiftSummary
 import com.traininghub.app.domain.model.RideSummaryRow
+import com.traininghub.app.domain.model.TrackedMainLift
 import com.traininghub.app.domain.model.WorkoutHrDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.BodyweightLogDialog
@@ -103,6 +109,9 @@ import kotlin.math.roundToInt
 @Composable
 fun DashboardScreen(
     data: DashboardData,
+    dashboardPreferences: DashboardLayoutPreferences = DashboardLayoutPreferences(),
+    exerciseTemplates: List<ExerciseTemplateEntity> = emptyList(),
+    exercisePrSummaries: Map<String, ExercisePrSummary> = emptyMap(),
     bodyMeasurements: List<BodyMeasurementEntity> = emptyList(),
     routines: List<RoutineEntity> = emptyList(),
     isWorkoutActive: Boolean = false,
@@ -135,11 +144,21 @@ fun DashboardScreen(
     onShareWorkoutToHealthConnect: (WorkoutLogRow) -> Unit = {},
     onShareHrSessionToHealthConnect: (WorkoutHrDetail) -> Unit = {},
     onLogBodyweight: (weightLb: Double, dateIso: String) -> Unit = { _, _ -> },
-    onDeleteBodyweight: (dateIso: String) -> Unit = {}
+    onDeleteBodyweight: (dateIso: String) -> Unit = {},
+    onMoveDashboardSection: (DashboardSectionId, Int) -> Unit = { _, _ -> },
+    onToggleDashboardSectionHidden: (DashboardSectionId) -> Unit = {},
+    onToggleDashboardSectionCollapsed: (DashboardSectionId) -> Unit = {},
+    onSetDashboardRecentCounts: (ridesCount: Int?, workoutsCount: Int?, hcActivitiesCount: Int?) -> Unit = { _, _, _ -> },
+    onSaveTrackedMainLifts: (List<TrackedMainLift>) -> Unit = {},
+    onResetDashboardDefaults: () -> Unit = {},
+    onOpenAllWorkouts: () -> Unit = {},
+    onOpenAllRides: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showBodyweightDialog by remember { mutableStateOf(false) }
     var showStartWorkoutDialog by remember { mutableStateOf(false) }
+    var showCustomizeDialog by remember { mutableStateOf(false) }
+    var showEditMainLiftsDialog by remember { mutableStateOf(false) }
     var deletingWorkout by remember { mutableStateOf<WorkoutLogRow?>(null) }
     val recordingPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -162,11 +181,24 @@ fun DashboardScreen(
         }
     }
 
+    val orderedVisibleSections = remember(dashboardPreferences) {
+        dashboardPreferences.orderedSections().filterNot { dashboardPreferences.isHidden(it) }
+    }
+    val allWorkouts = remember(data.allWorkouts, data.recentWorkouts) {
+        if (data.allWorkouts.isNotEmpty()) data.allWorkouts else data.recentWorkouts
+    }
+    val visibleWorkouts = remember(allWorkouts, dashboardPreferences.recentWorkoutsCount) {
+        allWorkouts.take(dashboardPreferences.recentWorkoutsCount)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         TrainingHubTopBar(
             title = "Training Dashboard",
             subtitle = if (isSyncing) "Syncing data & Google Health..." else Formatters.syncTimestamp(lastSyncEpochMs),
             actions = {
+                IconButton(onClick = { showCustomizeDialog = true }) {
+                    Icon(Icons.Default.Tune, contentDescription = "Customize dashboard")
+                }
                 if (isSyncing) {
                     CircularProgressIndicator(
                         modifier = Modifier
@@ -188,13 +220,13 @@ fun DashboardScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (!hasAnyApiConfigured) {
-                item {
+                item(key = "onboarding") {
                     SetupOnboardingCard(onOpenSettings = onOpenSettings)
                 }
             }
 
             if (!syncMessage.isNullOrBlank()) {
-                item {
+                item(key = "sync_banner") {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(10.dp),
@@ -210,9 +242,9 @@ fun DashboardScreen(
                 }
             }
 
-            // 0. Quick Launchers: Start Workout (auto-links Garmin HR) + Start Ride
+            // Always surface live standalone HR recording at the top when active
             if (hrRecordingState.isRecording && !isWorkoutActive && !isAirBikeRecording) {
-                item {
+                item(key = "live_hr_recorder") {
                     LiveHrRecorderCard(
                         hasSavedHrDevice = hasSavedHrDevice,
                         savedHrDeviceName = savedHrDeviceName,
@@ -226,112 +258,286 @@ fun DashboardScreen(
                 }
             }
 
-            item {
-                QuickWorkoutLauncherCard(
-                    isWorkoutActive = isWorkoutActive,
-                    hasSavedHrDevice = hasSavedHrDevice,
-                    savedHrDeviceName = savedHrDeviceName,
-                    userMaxHrBpm = userMaxHrBpm,
-                    bleHrStatus = bleHrStatus,
-                    hrRecordingState = hrRecordingState,
-                    onClick = {
-                        if (isWorkoutActive) onOpenActiveWorkout()
-                        else showStartWorkoutDialog = true
-                    }
-                )
+            // If user hid or collapsed Quick Launchers while a session is live, keep active session banner visible
+            val launchersHiddenOrCollapsed = dashboardPreferences.isHidden(DashboardSectionId.QUICK_LAUNCHERS) ||
+                dashboardPreferences.isCollapsed(DashboardSectionId.QUICK_LAUNCHERS)
+            if (launchersHiddenOrCollapsed && isWorkoutActive) {
+                item(key = "active_workout_pinned") {
+                    QuickWorkoutLauncherCard(
+                        isWorkoutActive = true,
+                        hasSavedHrDevice = hasSavedHrDevice,
+                        savedHrDeviceName = savedHrDeviceName,
+                        userMaxHrBpm = userMaxHrBpm,
+                        bleHrStatus = bleHrStatus,
+                        hrRecordingState = hrRecordingState,
+                        onClick = onOpenActiveWorkout
+                    )
+                }
+            }
+            if (launchersHiddenOrCollapsed && isAirBikeRecording) {
+                item(key = "active_airbike_pinned") {
+                    QuickAirBikeLauncherCard(
+                        isAirBikeRecording = true,
+                        hasSavedBikeDevice = hasSavedBikeDevice,
+                        onOpenAirBikeRide = onOpenAirBikeRide
+                    )
+                }
             }
 
-            // 0b. Quick Air-Bike Live Ride launcher
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isAirBikeRecording) {
-                            ChartPalette.SeriesOrange.copy(alpha = 0.14f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenAirBikeRide)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.DirectionsBike,
-                            contentDescription = null,
-                            tint = ChartPalette.SeriesOrange,
-                            modifier = Modifier.size(22.dp)
+            if (orderedVisibleSections.isEmpty()) {
+                item(key = "all_sections_hidden") {
+                    SectionCard {
+                        Text(
+                            text = "All Dashboard sections are hidden",
+                            style = MaterialTheme.typography.titleMedium
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isAirBikeRecording) "Air-Bike Ride in Progress" else "REP Strive Air Bike",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = when {
-                                    isAirBikeRecording -> "Tap to return to live intervals & Watts/RPM display"
-                                    hasSavedBikeDevice -> "Live Watts, RPM, VPR resistance, HR & interval timer"
-                                    else -> "Pair your Air Bike in Settings or ride with manual VPR"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(onClick = onOpenAirBikeRide) {
-                            Text(if (isAirBikeRecording) "Open" else "Start Ride")
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Tap Customize Dashboard to choose which sections to display.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = { showCustomizeDialog = true }) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Customize Dashboard")
                         }
                     }
                 }
             }
 
-            // 1. Summary Lede + 28-Day KPIs
-            item {
-                SummaryLedeAndKpis(data = data)
-            }
+            var renderedUnmatchedHr = false
 
-            // 1b. Google Health / Health Connect Recovery & Daily Activity
-            if (data.healthConnect.hasAnyData) {
-                item {
-                    HealthConnectRecoverySection(summary = data.healthConnect)
+            orderedVisibleSections.forEach { section ->
+                val isCollapsed = dashboardPreferences.isCollapsed(section)
+                when (section) {
+                    DashboardSectionId.QUICK_LAUNCHERS -> {
+                        item(key = "section_${section.key}") {
+                            if (isCollapsed) {
+                                CollapsedDashboardSectionCard(
+                                    title = "Quick Launchers",
+                                    summary = "Strength Workout · REP Strive Air Bike",
+                                    onExpand = { onToggleDashboardSectionCollapsed(section) }
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    QuickWorkoutLauncherCard(
+                                        isWorkoutActive = isWorkoutActive,
+                                        hasSavedHrDevice = hasSavedHrDevice,
+                                        savedHrDeviceName = savedHrDeviceName,
+                                        userMaxHrBpm = userMaxHrBpm,
+                                        bleHrStatus = bleHrStatus,
+                                        hrRecordingState = hrRecordingState,
+                                        onClick = {
+                                            if (isWorkoutActive) onOpenActiveWorkout()
+                                            else showStartWorkoutDialog = true
+                                        }
+                                    )
+                                    QuickAirBikeLauncherCard(
+                                        isAirBikeRecording = isAirBikeRecording,
+                                        hasSavedBikeDevice = hasSavedBikeDevice,
+                                        onOpenAirBikeRide = onOpenAirBikeRide
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    DashboardSectionId.SUMMARY_KPIS -> {
+                        item(key = "section_${section.key}") {
+                            SummaryLedeAndKpis(
+                                data = data,
+                                isCollapsed = isCollapsed,
+                                onToggleCollapse = { onToggleDashboardSectionCollapsed(section) }
+                            )
+                        }
+                    }
+
+                    DashboardSectionId.MAIN_LIFTS -> {
+                        item(key = "section_${section.key}") {
+                            MainLiftProgressSection(
+                                data = data,
+                                isCollapsed = isCollapsed,
+                                onToggleCollapse = { onToggleDashboardSectionCollapsed(section) },
+                                onEditLifts = { showEditMainLiftsDialog = true }
+                            )
+                        }
+                    }
+
+                    DashboardSectionId.WEEKLY_VOLUME -> {
+                        item(key = "section_${section.key}") {
+                            WeeklyVolumeSection(
+                                data = data,
+                                isCollapsed = isCollapsed,
+                                onToggleCollapse = { onToggleDashboardSectionCollapsed(section) },
+                                onLogBodyweightClick = { showBodyweightDialog = true }
+                            )
+                        }
+                    }
+
+                    DashboardSectionId.AIR_BIKE -> {
+                        item(key = "section_${section.key}") {
+                            AirBikeSection(
+                                data = data,
+                                isAirBikeRecording = isAirBikeRecording,
+                                isCollapsed = isCollapsed,
+                                recentRidesLimit = dashboardPreferences.recentRidesCount,
+                                onToggleCollapse = { onToggleDashboardSectionCollapsed(section) },
+                                onOpenAirBikeRide = onOpenAirBikeRide,
+                                onRideClick = onRideClick,
+                                onOpenAllRides = onOpenAllRides
+                            )
+                        }
+                    }
+
+                    DashboardSectionId.RECENT_WORKOUTS -> {
+                        if (data.unmatchedHrSessions.isNotEmpty() && !renderedUnmatchedHr) {
+                            renderedUnmatchedHr = true
+                            item(key = "unmatched_hr_header") {
+                                Column {
+                                    Text(
+                                        text = "Standalone BLE HR recordings",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "1 Hz heart rate sessions not linked to a logged workout. Expand to view zones or share to Google Health.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            items(data.unmatchedHrSessions, key = { "hr_${it.sessionId}" }) { session ->
+                                UnmatchedHrSessionCard(
+                                    detail = session,
+                                    isSharedToHealthConnect = session.sessionId in data.sharedToHealthConnectHrSessionIds,
+                                    isSharingToHealthConnect = sharingHealthConnectKey == "hr_${session.sessionId}",
+                                    onShareToHealthConnect = { onShareHrSessionToHealthConnect(session) },
+                                    onDelete = { onDeleteHrSession(session.sessionId) }
+                                )
+                            }
+                        }
+
+                        if (isCollapsed) {
+                            item(key = "section_${section.key}_collapsed") {
+                                val latestLabel = allWorkouts.firstOrNull()?.let { w ->
+                                    "Latest: ${w.title} (${Formatters.shortDate(w.startEpochMs)})"
+                                } ?: "No workouts logged yet"
+                                CollapsedDashboardSectionCard(
+                                    title = "Recent workouts (${allWorkouts.size})",
+                                    summary = latestLabel,
+                                    onExpand = { onToggleDashboardSectionCollapsed(section) }
+                                )
+                            }
+                        } else {
+                            item(key = "section_${section.key}_header") {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onToggleDashboardSectionCollapsed(section) },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Recent workouts",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (isWorkoutActive) onOpenActiveWorkout()
+                                                else showStartWorkoutDialog = true
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isWorkoutActive) Icons.Default.FitnessCenter else Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isWorkoutActive) "Resume" else "Start Workout")
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.ExpandLess,
+                                            contentDescription = "Collapse recent workouts",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    val subtitleText = if (allWorkouts.isEmpty()) {
+                                        "Direct BLE HR strap streams include Exercise Overlays; tap any workout for sets, HR curve, editing, or sharing to Google Health."
+                                    } else {
+                                        "Showing latest ${visibleWorkouts.size} of ${allWorkouts.size} workouts. Tap any workout for sets, HR curve, editing, or sharing to Google Health."
+                                    }
+                                    Text(
+                                        text = subtitleText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (visibleWorkouts.isEmpty()) {
+                                item(key = "recent_workouts_empty") {
+                                    SectionCard {
+                                        Text(
+                                            text = "No workouts logged yet. Tap Start Workout above or sync your history in Settings.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(visibleWorkouts, key = { it.workoutId }) { workout ->
+                                    WorkoutLogCard(
+                                        workout = workout,
+                                        isSharedToHealthConnect = workout.workoutId in data.sharedToHealthConnectWorkoutIds,
+                                        isSharingToHealthConnect = sharingHealthConnectKey == "workout_${workout.workoutId}",
+                                        onShareToHealthConnect = { onShareWorkoutToHealthConnect(workout) },
+                                        onEditWorkout = { onEditWorkout(workout.workoutId) },
+                                        onDeleteWorkout = { deletingWorkout = workout },
+                                        onAskCoach = { onAskCoachWorkout(workout) }
+                                    )
+                                }
+                                if (allWorkouts.size > visibleWorkouts.size) {
+                                    item(key = "view_all_workouts_btn") {
+                                        OutlinedButton(
+                                            onClick = onOpenAllWorkouts,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("View all ${allWorkouts.size} workouts")
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    DashboardSectionId.RECOVERY_HEALTH -> {
+                        if (data.healthConnect.hasAnyData) {
+                            item(key = "section_${section.key}") {
+                                HealthConnectRecoverySection(
+                                    summary = data.healthConnect,
+                                    isCollapsed = isCollapsed,
+                                    recentActivitiesLimit = dashboardPreferences.recentHcActivitiesCount,
+                                    onToggleCollapse = { onToggleDashboardSectionCollapsed(section) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // 2. Main Lift Progress
-            item {
-                MainLiftProgressSection(data = data)
-            }
-
-            // 3. Weekly Volume & Frequency
-            item {
-                WeeklyVolumeSection(
-                    data = data,
-                    onLogBodyweightClick = { showBodyweightDialog = true }
-                )
-            }
-
-            // 4. Air-Bike Intervals (Charts + Tappable Rides Table)
-            item {
-                AirBikeSection(
-                    data = data,
-                    isAirBikeRecording = isAirBikeRecording,
-                    onOpenAirBikeRide = onOpenAirBikeRide,
-                    onRideClick = onRideClick
-                )
-            }
-
-            // 4b. Standalone BLE HR Recordings (unlinked to a workout)
-            if (data.unmatchedHrSessions.isNotEmpty()) {
-                item {
+            if (data.unmatchedHrSessions.isNotEmpty() && !renderedUnmatchedHr) {
+                item(key = "unmatched_hr_header_fallback") {
                     Column {
                         Text(
                             text = "Standalone BLE HR recordings",
@@ -345,7 +551,7 @@ fun DashboardScreen(
                         )
                     }
                 }
-                items(data.unmatchedHrSessions, key = { it.sessionId }) { session ->
+                items(data.unmatchedHrSessions, key = { "hr_fb_${it.sessionId}" }) { session ->
                     UnmatchedHrSessionCard(
                         detail = session,
                         isSharedToHealthConnect = session.sessionId in data.sharedToHealthConnectHrSessionIds,
@@ -356,68 +562,31 @@ fun DashboardScreen(
                 }
             }
 
-            // 5. Recent Workouts Header + Quick Start Workout Button
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Recent workouts",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                if (isWorkoutActive) onOpenActiveWorkout()
-                                else showStartWorkoutDialog = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isWorkoutActive) Icons.Default.FitnessCenter else Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (isWorkoutActive) "Resume" else "Start Workout")
-                        }
-                    }
-                    Text(
-                        text = "Your 20 most recent workouts. Direct BLE HR strap streams include Exercise Overlays; tap any workout for sets, HR curve, editing, or sharing to Google Health.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (data.recentWorkouts.isEmpty()) {
-                item {
-                    SectionCard {
-                        Text(
-                            text = "No workouts logged yet. Tap Start Workout above or sync your history in Settings.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                items(data.recentWorkouts, key = { it.workoutId }) { workout ->
-                    WorkoutLogCard(
-                        workout = workout,
-                        isSharedToHealthConnect = workout.workoutId in data.sharedToHealthConnectWorkoutIds,
-                        isSharingToHealthConnect = sharingHealthConnectKey == "workout_${workout.workoutId}",
-                        onShareToHealthConnect = { onShareWorkoutToHealthConnect(workout) },
-                        onEditWorkout = { onEditWorkout(workout.workoutId) },
-                        onDeleteWorkout = { deletingWorkout = workout },
-                        onAskCoach = { onAskCoachWorkout(workout) }
-                    )
-                }
-            }
-
-            item { Spacer(Modifier.height(16.dp)) }
+            item(key = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
         }
+    }
+
+    if (showCustomizeDialog) {
+        CustomizeDashboardDialog(
+            preferences = dashboardPreferences,
+            onMoveSection = onMoveDashboardSection,
+            onToggleSectionHidden = onToggleDashboardSectionHidden,
+            onToggleSectionCollapsed = onToggleDashboardSectionCollapsed,
+            onSetRecentCounts = onSetDashboardRecentCounts,
+            onOpenEditMainLifts = { showEditMainLiftsDialog = true },
+            onResetDefaults = onResetDashboardDefaults,
+            onDismiss = { showCustomizeDialog = false }
+        )
+    }
+
+    if (showEditMainLiftsDialog) {
+        EditMainLiftsDialog(
+            currentLifts = dashboardPreferences.trackedMainLifts,
+            templates = exerciseTemplates,
+            prSummaries = exercisePrSummaries,
+            onSave = onSaveTrackedMainLifts,
+            onDismiss = { showEditMainLiftsDialog = false }
+        )
     }
 
     if (showBodyweightDialog) {
@@ -523,6 +692,109 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun CollapsedDashboardSectionCard(
+    title: String,
+    summary: String,
+    onExpand: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onExpand)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Default.ExpandMore,
+                contentDescription = "Expand $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickAirBikeLauncherCard(
+    isAirBikeRecording: Boolean,
+    hasSavedBikeDevice: Boolean,
+    onOpenAirBikeRide: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isAirBikeRecording) {
+                ChartPalette.SeriesOrange.copy(alpha = 0.14f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenAirBikeRide)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.DirectionsBike,
+                contentDescription = null,
+                tint = ChartPalette.SeriesOrange,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isAirBikeRecording) "Air-Bike Ride in Progress" else "REP Strive Air Bike",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = when {
+                        isAirBikeRecording -> "Tap to return to live intervals & Watts/RPM display"
+                        hasSavedBikeDevice -> "Live Watts, RPM, VPR resistance, HR & interval timer"
+                        else -> "Pair your Air Bike in Settings or ride with manual VPR"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onOpenAirBikeRide) {
+                Text(if (isAirBikeRecording) "Open" else "Start Ride")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SetupOnboardingCard(onOpenSettings: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -552,36 +824,63 @@ private fun SetupOnboardingCard(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun SummaryLedeAndKpis(data: DashboardData) {
+private fun SummaryLedeAndKpis(
+    data: DashboardData,
+    isCollapsed: Boolean = false,
+    onToggleCollapse: () -> Unit = {}
+) {
     val k = data.kpis
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val lede = buildAnnotatedString {
-            append("In the last 28 days you logged ")
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
-                append("${k.workouts28d}")
-            }
-            append(" lifting sessions and ")
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
-                append("${k.rides28d}")
-            }
-            append(" air-bike rides.")
-            if (k.latestRideSprints != null) {
-                append(" On your latest ride, sprints averaged ")
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
-                    append("${k.latestRideSprintRpm ?: "—"} rpm")
-                }
-                append(" at ")
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
-                    append("${k.latestRideSprintWatts ?: "—"} W")
-                }
-                append(" across ${k.latestRideSprints} sprints.")
-            }
-        }
-        Text(
-            text = lede,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+    if (isCollapsed) {
+        val summary = "${k.workouts28d} lifts · ${k.rides28d} rides · ${"%.1f".format(k.workingSetsPerWeek)} sets/wk"
+        CollapsedDashboardSectionCard(
+            title = "28-Day summary & KPIs",
+            summary = summary,
+            onExpand = onToggleCollapse
         )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleCollapse),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val lede = buildAnnotatedString {
+                append("In the last 28 days you logged ")
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
+                    append("${k.workouts28d}")
+                }
+                append(" lifting sessions and ")
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
+                    append("${k.rides28d}")
+                }
+                append(" air-bike rides.")
+                if (k.latestRideSprints != null) {
+                    append(" On your latest ride, sprints averaged ")
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
+                        append("${k.latestRideSprintRpm ?: "—"} rpm")
+                    }
+                    append(" at ")
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)) {
+                        append("${k.latestRideSprintWatts ?: "—"} W")
+                    }
+                    append(" across ${k.latestRideSprints} sprints.")
+                }
+            }
+            Text(
+                text = lede,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Default.ExpandLess,
+                contentDescription = "Collapse 28-day summary",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -645,9 +944,30 @@ private fun KpiCard(
 }
 
 @Composable
-private fun MainLiftProgressSection(data: DashboardData) {
-    val liftOrder = TrainingConfig.MAIN_LIFTS.values.toList()
-    val series = remember(data.mainLiftPoints) {
+private fun MainLiftProgressSection(
+    data: DashboardData,
+    isCollapsed: Boolean = false,
+    onToggleCollapse: () -> Unit = {},
+    onEditLifts: () -> Unit = {}
+) {
+    val liftOrder = data.trackedMainLiftLabels
+    if (isCollapsed) {
+        val summaryText = when {
+            data.mainLiftSummaries.isNotEmpty() -> data.mainLiftSummaries.take(3).joinToString(" · ") {
+                "${it.lift} ${it.bestE1rmLb} lb"
+            }
+            liftOrder.isNotEmpty() -> "${liftOrder.size} tracked lifts · tap to expand"
+            else -> "No lifts selected · tap to expand"
+        }
+        CollapsedDashboardSectionCard(
+            title = "Main lift progress",
+            summary = summaryText,
+            onExpand = onToggleCollapse
+        )
+        return
+    }
+
+    val series = remember(data.mainLiftPoints, liftOrder) {
         liftOrder.mapIndexed { idx, lift ->
             LineChartSeries(
                 name = lift,
@@ -670,39 +990,78 @@ private fun MainLiftProgressSection(data: DashboardData) {
     }
 
     SectionCard {
-        Text("Main lift progress", style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleCollapse),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Main lift progress",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onEditLifts,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Edit")
+            }
+            Icon(
+                imageVector = Icons.Default.ExpandLess,
+                contentDescription = "Collapse main lift progress",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Estimated 1RM (Epley; singles = actual weight; working sets ≤ 10 reps; barbell only). Tap or drag chart to inspect.",
+            text = "Estimated 1RM (Epley; singles = actual weight; working sets ≤ 10 reps). Tap Edit to choose up to 6 lifts, or drag chart to inspect.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(10.dp))
-        ChartLegend(
-            items = liftOrder.mapIndexed { i, name ->
-                name to ChartPalette.MainLiftColors.getOrElse(i) { ChartPalette.SeriesBlue }
-            }
-        )
-        Spacer(Modifier.height(8.dp))
-        InteractiveLineChart(
-            series = series,
-            xLabelFormatter = { Formatters.shortDate(it) },
-            yLabelFormatter = { "${it.toInt()}" },
-            emptyMessage = "No barbell Bench, Squat, Deadlift, or Incline sessions synced yet."
-        )
-
-        if (data.mainLiftSummaries.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider()
+        if (liftOrder.isEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "No lifts selected for Main Lift Progress.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(8.dp))
-            MainLiftSummaryTable(rows = data.mainLiftSummaries)
+            OutlinedButton(onClick = onEditLifts) {
+                Text("Choose lifts")
+            }
+        } else {
+            Spacer(Modifier.height(10.dp))
+            ChartLegend(
+                items = liftOrder.mapIndexed { i, name ->
+                    name to ChartPalette.MainLiftColors.getOrElse(i) { ChartPalette.SeriesBlue }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            InteractiveLineChart(
+                series = series,
+                xLabelFormatter = { Formatters.shortDate(it) },
+                yLabelFormatter = { "${it.toInt()}" },
+                emptyMessage = "No logged sessions for your selected main lifts yet."
+            )
+
+            if (data.mainLiftSummaries.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(8.dp))
+                MainLiftSummaryTable(rows = data.mainLiftSummaries, liftOrder = liftOrder)
+            }
         }
     }
 }
 
 @Composable
-private fun MainLiftSummaryTable(rows: List<MainLiftSummary>) {
-    val liftOrder = TrainingConfig.MAIN_LIFTS.values.toList()
+private fun MainLiftSummaryTable(
+    rows: List<MainLiftSummary>,
+    liftOrder: List<String>
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         rows.forEach { r ->
             val colorIdx = liftOrder.indexOf(r.lift).coerceAtLeast(0)
@@ -791,9 +1150,25 @@ private fun MainLiftSummaryTable(rows: List<MainLiftSummary>) {
 @Composable
 private fun WeeklyVolumeSection(
     data: DashboardData,
+    isCollapsed: Boolean = false,
+    onToggleCollapse: () -> Unit = {},
     onLogBodyweightClick: () -> Unit = {}
 ) {
     val recentWeeks = remember(data.weeklyStats) { data.weeklyStats.takeLast(14) }
+    if (isCollapsed) {
+        val latest = recentWeeks.lastOrNull()
+        val summary = if (latest != null) {
+            "This week: ${latest.liftingSessions} lifts · ${Formatters.commaLong(latest.volumeLb)} lb"
+        } else {
+            "No weekly volume yet"
+        }
+        CollapsedDashboardSectionCard(
+            title = "Weekly volume & frequency",
+            summary = summary,
+            onExpand = onToggleCollapse
+        )
+        return
+    }
     val sessionEntries = remember(recentWeeks) {
         recentWeeks.map { w ->
             StackedBarEntry(
@@ -823,7 +1198,9 @@ private fun WeeklyVolumeSection(
 
     SectionCard {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleCollapse),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -838,6 +1215,11 @@ private fun WeeklyVolumeSection(
                     style = MaterialTheme.typography.labelMedium
                 )
             }
+            Icon(
+                imageVector = Icons.Default.ExpandLess,
+                contentDescription = "Collapse weekly volume",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         val bwNote = data.latestBodyweightLb?.let {
             " Latest bodyweight: ${"%.1f".format(it)} lb (${data.latestBodyweightDate})."
@@ -879,9 +1261,30 @@ private fun WeeklyVolumeSection(
 private fun AirBikeSection(
     data: DashboardData,
     isAirBikeRecording: Boolean = false,
+    isCollapsed: Boolean = false,
+    recentRidesLimit: Int = DashboardLayoutPreferences.DEFAULT_RECENT_RIDES_COUNT,
+    onToggleCollapse: () -> Unit = {},
     onOpenAirBikeRide: () -> Unit = {},
-    onRideClick: (String) -> Unit
+    onRideClick: (String) -> Unit,
+    onOpenAllRides: () -> Unit = {}
 ) {
+    if (isCollapsed) {
+        val latest = data.rideRows.firstOrNull()
+        val summary = if (latest != null) {
+            val rpm = latest.sprintRpm?.let { "$it rpm" } ?: "—"
+            val watts = latest.sprintWatts?.let { "$it W" } ?: "—"
+            "${data.rideRows.size} rides · latest $rpm / $watts"
+        } else {
+            "No air-bike rides logged yet"
+        }
+        CollapsedDashboardSectionCard(
+            title = "Air-bike intervals",
+            summary = summary,
+            onExpand = onToggleCollapse
+        )
+        return
+    }
+
     val rpmSeries = remember(data.rideIntervals) {
         val pts = data.rideIntervals
             .filter { it.sprintRpm != null }
@@ -920,9 +1323,15 @@ private fun AirBikeSection(
         listOf(LineChartSeries("Sprint power", ChartPalette.SeriesOrange, pts))
     }
 
+    val visibleRides = remember(data.rideRows, recentRidesLimit) {
+        data.rideRows.take(recentRidesLimit)
+    }
+
     SectionCard {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleCollapse),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -942,6 +1351,12 @@ private fun AirBikeSection(
                 Spacer(Modifier.width(6.dp))
                 Text(if (isAirBikeRecording) "Live Ride" else "Start Ride")
             }
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Default.ExpandLess,
+                contentDescription = "Collapse air-bike intervals",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -971,20 +1386,57 @@ private fun AirBikeSection(
             emptyMessage = "No air-bike sprint streams synced yet."
         )
 
-        if (data.rideRows.isNotEmpty()) {
+        if (visibleRides.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
-            Text("Rides (tap for sprint-by-sprint)", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            data.rideRows.take(16).forEach { ride ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Recent rides (${visibleRides.size} of ${data.rideRows.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (data.rideRows.size > visibleRides.size) {
+                    TextButton(
+                        onClick = onOpenAllRides,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("View all")
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            visibleRides.forEach { ride ->
                 RideRowItem(ride = ride, onClick = { onRideClick(ride.rideId) })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            }
+            if (data.rideRows.size > visibleRides.size) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenAllRides,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("View all ${data.rideRows.size} rides")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun RideRowItem(ride: RideSummaryRow, onClick: () -> Unit) {
+fun RideRowItem(ride: RideSummaryRow, onClick: () -> Unit) {
     val hitTarget = (ride.sprintRpm ?: 0) >= TrainingConfig.AIRBIKE_TARGET_RPM
     Row(
         modifier = Modifier
@@ -1464,7 +1916,7 @@ private fun UnmatchedHrSessionCard(
 }
 
 @Composable
-private fun WorkoutLogCard(
+fun WorkoutLogCard(
     workout: WorkoutLogRow,
     isSharedToHealthConnect: Boolean = false,
     isSharingToHealthConnect: Boolean = false,
@@ -1686,9 +2138,41 @@ private fun WorkoutLogCard(
 }
 
 @Composable
-private fun HealthConnectRecoverySection(summary: HealthConnectRecoverySummary) {
+private fun HealthConnectRecoverySection(
+    summary: HealthConnectRecoverySummary,
+    isCollapsed: Boolean = false,
+    recentActivitiesLimit: Int = DashboardLayoutPreferences.DEFAULT_RECENT_HC_ACTIVITIES_COUNT,
+    onToggleCollapse: () -> Unit = {}
+) {
+    if (isCollapsed) {
+        val compactParts = buildList {
+            summary.latestSleepMin?.let { add("Sleep ${Formatters.hoursMinutes(it)}") }
+            summary.latestRestingHrBpm?.let { add("RHR $it") }
+            summary.latestHrvMs?.let { add("HRV ${it.roundToInt()} ms") }
+            summary.latestSteps?.let { add("${Formatters.commaLong(it)} steps") }
+        }
+        val compactLine = if (compactParts.isNotEmpty()) {
+            compactParts.joinToString(" · ")
+        } else {
+            "Synced via Android Health Connect (tap to expand)"
+        }
+        CollapsedDashboardSectionCard(
+            title = "Recovery & daily activity",
+            summary = compactLine,
+            onExpand = onToggleCollapse
+        )
+        return
+    }
+
+    var showAllActivities by remember { mutableStateOf(false) }
+
     SectionCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleCollapse),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Icon(
                 imageVector = Icons.Default.HealthAndSafety,
                 contentDescription = null,
@@ -1704,6 +2188,11 @@ private fun HealthConnectRecoverySection(summary: HealthConnectRecoverySummary) 
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Icon(
+                imageVector = Icons.Default.ExpandLess,
+                contentDescription = "Collapse recovery section",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         Spacer(Modifier.height(12.dp))
 
@@ -1793,15 +2282,35 @@ private fun HealthConnectRecoverySection(summary: HealthConnectRecoverySummary) 
         }
 
         if (summary.recentExternalExercises.isNotEmpty()) {
+            val totalEx = summary.recentExternalExercises.size
+            val shown = if (showAllActivities) {
+                summary.recentExternalExercises
+            } else {
+                summary.recentExternalExercises.take(recentActivitiesLimit)
+            }
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Recent Health Connect activities",
-                style = MaterialTheme.typography.titleSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Recent Health Connect activities (${shown.size} of $totalEx)",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (totalEx > recentActivitiesLimit) {
+                    TextButton(
+                        onClick = { showAllActivities = !showAllActivities },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(if (showAllActivities) "Show less" else "Show all ($totalEx)")
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
-            summary.recentExternalExercises.take(5).forEachIndexed { idx, ex ->
+            shown.forEachIndexed { idx, ex ->
                 if (idx > 0) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
