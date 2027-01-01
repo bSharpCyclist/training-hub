@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -77,10 +78,12 @@ import androidx.core.content.ContextCompat
 import com.traininghub.app.data.local.CoachMessageEntity
 import com.traininghub.app.data.local.CoachThreadEntity
 import com.traininghub.app.data.remote.NetworkModule
+import com.traininghub.app.data.reporting.ReportSpec
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.components.MarkdownText
 import com.traininghub.app.ui.components.TrainingHubTopBar
+import com.traininghub.app.ui.reports.ReportCard
 import com.traininghub.app.ui.theme.ChartPalette
 import java.util.Locale
 
@@ -91,10 +94,12 @@ fun CoachScreen(
     activeThreadId: String,
     messages: List<CoachMessageEntity>,
     isSending: Boolean,
+    statusText: String? = null,
     errorMessage: String?,
     hasGeminiKey: Boolean,
     activeModel: String,
     prefillPrompt: String?,
+    savedReportKeys: Set<String> = emptySet(),
     onPrefillConsumed: () -> Unit,
     onSendMessage: (String) -> Unit,
     onNewThread: () -> Unit,
@@ -102,6 +107,10 @@ fun CoachScreen(
     onRenameThread: (String, String) -> Unit,
     onDeleteThread: (String) -> Unit,
     onReviewProposal: (RoutineDraft) -> Unit,
+    onSaveReport: (ReportSpec) -> Unit = {},
+    onShareReportGraphic: (ReportSpec) -> Unit = {},
+    onCopyReportSummary: (ReportSpec) -> Unit = {},
+    onOpenSavedReports: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -258,6 +267,9 @@ fun CoachScreen(
             title = "Gemini Coach",
             subtitle = "$activeThreadTitle · $activeModel",
             actions = {
+                IconButton(onClick = onOpenSavedReports) {
+                    Icon(Icons.Default.BarChart, contentDescription = "Saved reports")
+                }
                 IconButton(onClick = { showThreadsSheet = true }) {
                     Icon(Icons.Default.Forum, contentDescription = "Conversations")
                 }
@@ -304,6 +316,8 @@ fun CoachScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val quickPrompts = listOf(
+                "Monthly volume report" to "Generate a report showing my monthly lifting volume (lb) broken down by my top 4 most-logged exercises over the last 6 months.",
+                "Muscle group balance" to "Generate a report of my working sets by primary muscle group over the last 90 days.",
                 "Review latest workout" to "Provide feedback on my latest strength workout and suggest any adjustments for next time.",
                 "Analyze last air-bike" to "Analyze my latest REP Strive Airbike ride and tell me how my sprint RPM, power, and HR look.",
                 "Build Saturday routine" to "Recommend and build a Saturday workout routine in my Saturday folder based on my recent workouts, PRs, and recovery. Include warm-ups and working weights in lb.",
@@ -367,7 +381,7 @@ fun CoachScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Gemini automatically sees your workouts, PRs, bodyweight, routines, air-bike intervals, and Health Connect recovery. Tap the chat icon above to switch between saved conversations.",
+                            text = "Ask for workout feedback, custom routines, or natural-language reports & charts (e.g., \"monthly volume by exercise\"). Gemini queries your local Training Hub database and builds shareable report cards.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp)
@@ -379,7 +393,11 @@ fun CoachScreen(
             items(messages, key = { it.id }) { msg ->
                 CoachMessageBubble(
                     message = msg,
-                    onReviewProposal = onReviewProposal
+                    savedReportKeys = savedReportKeys,
+                    onReviewProposal = onReviewProposal,
+                    onSaveReport = onSaveReport,
+                    onShareReportGraphic = onShareReportGraphic,
+                    onCopyReportSummary = onCopyReportSummary
                 )
             }
 
@@ -392,7 +410,8 @@ fun CoachScreen(
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Gemini is analyzing your training data...",
+                            text = statusText?.takeIf { it.isNotBlank() }
+                                ?: "Gemini is analyzing your training data...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -712,12 +731,21 @@ fun CoachScreen(
 @Composable
 private fun CoachMessageBubble(
     message: CoachMessageEntity,
-    onReviewProposal: (RoutineDraft) -> Unit
+    savedReportKeys: Set<String>,
+    onReviewProposal: (RoutineDraft) -> Unit,
+    onSaveReport: (ReportSpec) -> Unit,
+    onShareReportGraphic: (ReportSpec) -> Unit,
+    onCopyReportSummary: (ReportSpec) -> Unit
 ) {
     val isUser = message.role == "user"
     val proposal = remember(message.proposalJson) {
         message.proposalJson?.let { raw ->
             runCatching { NetworkModule.json.decodeFromString<RoutineDraft>(raw) }.getOrNull()
+        }
+    }
+    val report = remember(message.reportJson) {
+        message.reportJson?.let { raw ->
+            runCatching { NetworkModule.json.decodeFromString<ReportSpec>(raw) }.getOrNull()
         }
     }
 
@@ -750,6 +778,21 @@ private fun CoachMessageBubble(
                     modifier = Modifier.padding(12.dp)
                 )
             }
+        }
+
+        if (report != null) {
+            val reportKey = remember(report.title, report.sql) {
+                "${report.title.trim().lowercase()}|${report.sql.orEmpty().trim()}"
+            }
+            Spacer(Modifier.height(8.dp))
+            ReportCard(
+                report = report,
+                isSaved = reportKey in savedReportKeys,
+                onSave = { onSaveReport(report) },
+                onShareGraphic = { onShareReportGraphic(report) },
+                onCopySummary = { onCopyReportSummary(report) },
+                modifier = Modifier.fillMaxWidth(0.98f)
+            )
         }
 
         if (proposal != null) {

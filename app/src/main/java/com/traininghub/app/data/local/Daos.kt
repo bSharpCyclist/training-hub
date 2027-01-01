@@ -457,6 +457,31 @@ interface TrainingDao {
     @Query("DELETE FROM local_rides")
     suspend fun clearAllLocalRides()
 
+    // --- Saved Natural-Language Reports (local user data) ---
+    @Query("SELECT * FROM saved_reports ORDER BY updatedAtMs DESC")
+    fun observeSavedReports(): Flow<List<SavedReportEntity>>
+
+    @Query("SELECT * FROM saved_reports ORDER BY updatedAtMs DESC")
+    suspend fun getAllSavedReports(): List<SavedReportEntity>
+
+    @Query("SELECT * FROM saved_reports WHERE id = :id")
+    suspend fun getSavedReport(id: String): SavedReportEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedReport(report: SavedReportEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedReports(reports: List<SavedReportEntity>)
+
+    @Query("UPDATE saved_reports SET title = :title, updatedAtMs = :updatedAtMs WHERE id = :id")
+    suspend fun renameSavedReport(id: String, title: String, updatedAtMs: Long)
+
+    @Query("DELETE FROM saved_reports WHERE id = :id")
+    suspend fun deleteSavedReport(id: String)
+
+    @Query("DELETE FROM saved_reports")
+    suspend fun clearAllSavedReports()
+
     @Transaction
     suspend fun clearAllTrainingCache() {
         clearHevyWorkoutSets()
@@ -472,7 +497,7 @@ interface TrainingDao {
         clearHealthConnectDaily()
         clearHealthConnectExercises()
         // Note: LOCAL/SEED user data (local workouts, local/seed exercises, local bodyweights,
-        // local routines, hr_sessions, local_rides, and hc_exports) is intentionally preserved.
+        // local routines, hr_sessions, local_rides, hc_exports, and saved_reports) is intentionally preserved.
     }
 
     /**
@@ -497,5 +522,6 @@ interface TrainingDao {
         clearAllHrSessions()
         clearAllHealthConnectExports()
         clearAllLocalRides()
+        clearAllSavedReports()
     }
 }

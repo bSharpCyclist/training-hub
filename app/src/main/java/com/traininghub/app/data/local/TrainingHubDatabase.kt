@@ -25,9 +25,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HealthConnectDailyEntity::class,
         HealthConnectExerciseEntity::class,
         HealthConnectExportEntity::class,
-        LocalRideEntity::class
+        LocalRideEntity::class,
+        SavedReportEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class TrainingHubDatabase : RoomDatabase() {
@@ -246,6 +247,35 @@ abstract class TrainingHubDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless migration from v6 to v7 adding natural-language report storage on Coach messages
+         * and offline-refreshable saved reports.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `coach_messages` ADD COLUMN `reportJson` TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_reports` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `subtitle` TEXT,
+                        `prompt` TEXT NOT NULL,
+                        `sqlQuery` TEXT NOT NULL,
+                        `reportSpecJson` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `lastRunAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_saved_reports_updatedAtMs` ON `saved_reports` (`updatedAtMs`)"
+                )
+            }
+        }
+
         fun build(context: Context): TrainingHubDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -257,7 +287,8 @@ abstract class TrainingHubDatabase : RoomDatabase() {
                     MIGRATION_2_3,
                     MIGRATION_3_4,
                     MIGRATION_4_5,
-                    MIGRATION_5_6
+                    MIGRATION_5_6,
+                    MIGRATION_6_7
                 )
                 .fallbackToDestructiveMigration()
                 .build()

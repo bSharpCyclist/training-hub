@@ -6,6 +6,7 @@ import com.traininghub.app.data.local.HealthConnectExerciseEntity
 import com.traininghub.app.data.local.HealthConnectExportEntity
 import com.traininghub.app.data.local.HrSessionEntity
 import com.traininghub.app.data.local.LocalRideEntity
+import com.traininghub.app.data.local.SavedReportEntity
 import com.traininghub.app.data.local.TrainingHubDatabase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,12 +37,13 @@ class DatabaseMigrationTest {
             .map { it.name }
 
     @Test
-    fun `migrations form a contiguous chain from v1 to v6`() {
+    fun `migrations form a contiguous chain from v1 to v7`() {
         val m12 = TrainingHubDatabase.MIGRATION_1_2
         val m23 = TrainingHubDatabase.MIGRATION_2_3
         val m34 = TrainingHubDatabase.MIGRATION_3_4
         val m45 = TrainingHubDatabase.MIGRATION_4_5
         val m56 = TrainingHubDatabase.MIGRATION_5_6
+        val m67 = TrainingHubDatabase.MIGRATION_6_7
         assertEquals(1, m12.startVersion)
         assertEquals(2, m12.endVersion)
         assertEquals(m12.endVersion, m23.startVersion)
@@ -52,6 +54,8 @@ class DatabaseMigrationTest {
         assertEquals(5, m45.endVersion)
         assertEquals(m45.endVersion, m56.startVersion)
         assertEquals(6, m56.endVersion)
+        assertEquals(m56.endVersion, m67.startVersion)
+        assertEquals(7, m67.endVersion)
     }
 
     @Test
@@ -311,5 +315,51 @@ class DatabaseMigrationTest {
             "ALTER TABLE `routines` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'HEVY'"
         )
         assertEquals(expectedStatements, executedSql.map { it.trim() })
+    }
+
+    @Test
+    fun `MIGRATION_6_7 losslessly adds coach_messages reportJson and saved_reports table and index`() {
+        val migration = TrainingHubDatabase.MIGRATION_6_7
+        val executedSql = recordMigrationSql(migration)
+
+        assertEquals("Expected ALTER TABLE + CREATE TABLE + CREATE INDEX", 3, executedSql.size)
+
+        val joinedUpper = executedSql.joinToString("\n").uppercase()
+        assertFalse("Migration must never DROP tables", joinedUpper.contains("DROP TABLE"))
+        assertFalse("Migration must never DELETE rows", joinedUpper.contains("DELETE FROM"))
+        assertFalse("Migration must never TRUNCATE data", joinedUpper.contains("TRUNCATE"))
+
+        assertEquals(
+            "ALTER TABLE `coach_messages` ADD COLUMN `reportJson` TEXT",
+            executedSql[0].trim()
+        )
+
+        val tableSql = executedSql[1].replace(Regex("\\s+"), " ").trim()
+        assertTrue(tableSql.startsWith("CREATE TABLE IF NOT EXISTS `saved_reports` ("))
+        assertTrue(tableSql.contains("PRIMARY KEY(`id`)"))
+        val expectedCols = listOf(
+            "`id` TEXT NOT NULL",
+            "`title` TEXT NOT NULL",
+            "`subtitle` TEXT",
+            "`prompt` TEXT NOT NULL",
+            "`sqlQuery` TEXT NOT NULL",
+            "`reportSpecJson` TEXT NOT NULL",
+            "`createdAtMs` INTEGER NOT NULL",
+            "`updatedAtMs` INTEGER NOT NULL",
+            "`lastRunAtMs` INTEGER NOT NULL"
+        )
+        expectedCols.forEach { col ->
+            assertTrue("saved_reports missing column: $col", tableSql.contains(col))
+        }
+        val fields = declaredNonStaticFieldNames(SavedReportEntity::class.java)
+        assertEquals(expectedCols.size, fields.size)
+        fields.forEach { f ->
+            assertTrue("SavedReportEntity field `$f` missing in MIGRATION_6_7", tableSql.contains("`$f`"))
+        }
+
+        assertEquals(
+            "CREATE INDEX IF NOT EXISTS `index_saved_reports_updatedAtMs` ON `saved_reports` (`updatedAtMs`)",
+            executedSql[2].trim()
+        )
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
@@ -154,7 +155,8 @@ fun DashboardScreen(
     onSaveTrackedMainLifts: (List<TrackedMainLift>) -> Unit = {},
     onResetDashboardDefaults: () -> Unit = {},
     onOpenAllWorkouts: () -> Unit = {},
-    onOpenAllRides: () -> Unit = {}
+    onOpenAllRides: () -> Unit = {},
+    onOpenSavedReports: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showBodyweightDialog by remember { mutableStateOf(false) }
@@ -198,6 +200,12 @@ fun DashboardScreen(
             title = "Training Dashboard",
             subtitle = if (isSyncing) "Syncing data & Google Health..." else Formatters.syncTimestamp(lastSyncEpochMs),
             actions = {
+                IconButton(onClick = onOpenSavedReports) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Default.BarChart,
+                        contentDescription = "Saved reports"
+                    )
+                }
                 IconButton(onClick = { showCustomizeDialog = true }) {
                     Icon(Icons.Default.Tune, contentDescription = "Customize dashboard")
                 }

@@ -12,7 +12,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import com.traininghub.app.data.backup.BackupRepository
+import com.traininghub.app.data.reporting.ReportHydrator
+import com.traininghub.app.data.reporting.ReportSpec
+import com.traininghub.app.ui.reports.ReportCardImageRenderer
+import com.traininghub.app.ui.reports.SavedReportsScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -46,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,6 +101,7 @@ private const val ROUTE_ACTIVE_WORKOUT = "active_workout"
 private const val ROUTE_WORKOUT_SUMMARY = "workout_summary"
 private const val ROUTE_ALL_WORKOUTS = "all_workouts"
 private const val ROUTE_ALL_RIDES = "all_rides"
+private const val ROUTE_SAVED_REPORTS = "saved_reports"
 
 class MainActivity : ComponentActivity() {
 
@@ -102,6 +112,7 @@ class MainActivity : ComponentActivity() {
             credentials = app.credentials,
             syncRepo = app.syncRepository,
             coachRepo = app.coachRepository,
+            reportingEngine = app.reportingEngine,
             exerciseLibraryRepo = app.exerciseLibraryRepository,
             routineRepo = app.routineRepository,
             stravaAuth = app.stravaAuth,
@@ -156,8 +167,36 @@ class MainActivity : ComponentActivity() {
                     },
                     onReadClipboardText = {
                         readClipboardText()
+                    },
+                    onShareReportGraphic = { report ->
+                        shareReportGraphic(report)
                     }
                 )
+            }
+        }
+    }
+
+    private fun shareReportGraphic(report: ReportSpec) {
+        lifecycleScope.launch {
+            runCatching {
+                val pngFile = withContext(Dispatchers.IO) {
+                    ReportCardImageRenderer.renderToShareFile(this@MainActivity, report)
+                }
+                val contentUri = FileProvider.getUriForFile(
+                    this@MainActivity,
+                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                    pngFile
+                )
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = ReportCardImageRenderer.MIME_PNG
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    putExtra(Intent.EXTRA_SUBJECT, report.title)
+                    putExtra(Intent.EXTRA_TEXT, report.title)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(sendIntent, "Share Report Graphic"))
+            }.onFailure { err ->
+                viewModel.setReportBanner("Could not export report image: ${err.message}")
             }
         }
     }
@@ -251,7 +290,8 @@ private fun TrainingHubRoot(
     onShareBackupFile: (File) -> Unit,
     onSharePlainText: (subject: String, text: String) -> Unit,
     onCopyPlainText: (text: String) -> Unit,
-    onReadClipboardText: () -> String?
+    onReadClipboardText: () -> String?,
+    onShareReportGraphic: (ReportSpec) -> Unit
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -281,8 +321,15 @@ private fun TrainingHubRoot(
     val activeThreadId by viewModel.activeThreadId.collectAsState()
     val coachMessages by viewModel.coachMessages.collectAsState()
     val isCoachSending by viewModel.isCoachSending.collectAsState()
+    val coachStatusText by viewModel.coachStatusText.collectAsState()
     val coachError by viewModel.coachError.collectAsState()
     val coachPrefill by viewModel.coachPrefill.collectAsState()
+    val savedReports by viewModel.savedReports.collectAsState()
+    val refreshingReportId by viewModel.refreshingReportId.collectAsState()
+    val reportBanner by viewModel.reportBanner.collectAsState()
+    val savedReportKeys = remember(savedReports) {
+        savedReports.map { "${it.title.trim().lowercase()}|${it.sqlQuery.trim()}" }.toSet()
+    }
     val folders by viewModel.routineFolders.collectAsState()
     val routines by viewModel.routines.collectAsState()
     val templates by viewModel.visibleExerciseTemplates.collectAsState()
@@ -553,7 +600,8 @@ private fun TrainingHubRoot(
                             viewModel.resetDashboardPreferencesToDefaults()
                         },
                         onOpenAllWorkouts = { navController.navigate(ROUTE_ALL_WORKOUTS) },
-                        onOpenAllRides = { navController.navigate(ROUTE_ALL_RIDES) }
+                        onOpenAllRides = { navController.navigate(ROUTE_ALL_RIDES) },
+                        onOpenSavedReports = { navController.navigate(ROUTE_SAVED_REPORTS) }
                     )
                 }
 
@@ -662,10 +710,12 @@ private fun TrainingHubRoot(
                         activeThreadId = activeThreadId,
                         messages = coachMessages,
                         isSending = isCoachSending,
+                        statusText = coachStatusText,
                         errorMessage = coachError,
                         hasGeminiKey = settingsState.geminiApiKey.isNotBlank(),
                         activeModel = settingsState.geminiModel,
                         prefillPrompt = coachPrefill,
+                        savedReportKeys = savedReportKeys,
                         onPrefillConsumed = { viewModel.consumeCoachPrefill() },
                         onSendMessage = { viewModel.sendCoachMessage(it) },
                         onNewThread = { viewModel.startNewCoachThread() },
@@ -676,7 +726,41 @@ private fun TrainingHubRoot(
                             viewModel.setRoutineDraftForReview(draft)
                             navController.navigate(ROUTE_ROUTINE_REVIEW)
                         },
+                        onSaveReport = { report -> viewModel.saveReportFromCoach(report) },
+                        onShareReportGraphic = onShareReportGraphic,
+                        onCopyReportSummary = { report ->
+                            onCopyPlainText(ReportHydrator.formatReportAsPlainText(report))
+                            viewModel.setReportBanner("Copied report summary to clipboard.")
+                        },
+                        onOpenSavedReports = { navController.navigate(ROUTE_SAVED_REPORTS) },
                         onOpenSettings = { navigateToTab(MainTab.Settings) }
+                    )
+                }
+
+                composable(ROUTE_SAVED_REPORTS) {
+                    SavedReportsScreen(
+                        reports = savedReports,
+                        refreshingReportId = refreshingReportId,
+                        statusBanner = reportBanner,
+                        onBack = { navController.popBackStack() },
+                        onAskCoachPrompt = { prompt ->
+                            viewModel.prepareNewReportCoachPrompt(prompt)
+                            navController.popBackStack()
+                            navigateToTab(MainTab.Coach)
+                        },
+                        onRefreshReport = { id -> viewModel.refreshSavedReport(id) },
+                        onRenameReport = { id, title -> viewModel.renameSavedReport(id, title) },
+                        onDeleteReport = { id -> viewModel.deleteSavedReport(id) },
+                        onShareReportGraphic = onShareReportGraphic,
+                        onCopyReportSummary = { report ->
+                            onCopyPlainText(ReportHydrator.formatReportAsPlainText(report))
+                            viewModel.setReportBanner("Copied report summary to clipboard.")
+                        },
+                        onRefineInCoach = { saved ->
+                            viewModel.prepareRefineReportCoachPrompt(saved)
+                            navController.popBackStack()
+                            navigateToTab(MainTab.Coach)
+                        }
                     )
                 }
 
