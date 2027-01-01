@@ -12,6 +12,7 @@ import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingHubDatabase
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.reporting.ReportingEngine
 import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
 import com.traininghub.app.data.repository.RoutineRepository
@@ -28,6 +29,8 @@ class TrainingHubApp : Application() {
     lateinit var stravaAuth: StravaAuthManager
         private set
     lateinit var syncRepository: TrainingSyncRepository
+        private set
+    lateinit var reportingEngine: ReportingEngine
         private set
     lateinit var coachRepository: GeminiCoachRepository
         private set
@@ -71,10 +74,15 @@ class TrainingHubApp : Application() {
             stravaApi = stravaApi,
             stravaAuth = stravaAuth
         )
+        reportingEngine = ReportingEngine(
+            dao = database.trainingDao(),
+            credentials = credentials
+        )
         coachRepository = GeminiCoachRepository(
             dao = database.trainingDao(),
             credentials = credentials,
-            geminiApi = geminiApi
+            geminiApi = geminiApi,
+            reportSessionFactory = reportingEngine
         )
         exerciseLibraryRepository = ExerciseLibraryRepository(
             context = this,

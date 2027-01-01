@@ -20,6 +20,11 @@ enum class DashboardSectionId(
         displayTitle = "28-Day Summary & KPIs",
         subtitle = "Sessions, rides, avg duration & working sets"
     ),
+    PINNED_REPORTS(
+        key = "pinned_reports",
+        displayTitle = "Pinned Reports",
+        subtitle = "Saved AI reports pinned to your Dashboard"
+    ),
     MAIN_LIFTS(
         key = "main_lifts",
         displayTitle = "Main Lift Progress",
@@ -69,7 +74,8 @@ data class DashboardLayoutPreferences(
     val recentWorkoutsCount: Int = DEFAULT_RECENT_WORKOUTS_COUNT,
     val recentHcActivitiesCount: Int = DEFAULT_RECENT_HC_ACTIVITIES_COUNT,
     val trackedMainLifts: List<TrackedMainLift> = DEFAULT_TRACKED_MAIN_LIFTS,
-    val hasCustomizedMainLifts: Boolean = false
+    val hasCustomizedMainLifts: Boolean = false,
+    val pinnedReportIds: List<String> = emptyList()
 ) {
     fun orderedSections(): List<DashboardSectionId> {
         val seen = linkedSetOf<DashboardSectionId>()
@@ -84,11 +90,14 @@ data class DashboardLayoutPreferences(
 
     fun isCollapsed(section: DashboardSectionId): Boolean = section.key in collapsedSections
 
+    fun isReportPinned(reportId: String): Boolean = reportId in pinnedReportIds
+
     fun normalized(): DashboardLayoutPreferences {
         val validKeys = DashboardSectionId.entries.map { it.key }.toSet()
         val cleanOrder = orderedSections().map { it.key }
         val cleanHidden = hiddenSections.filterTo(linkedSetOf()) { it in validKeys }
         val cleanCollapsed = collapsedSections.filterTo(linkedSetOf()) { it in validKeys }
+        val cleanPinned = pinnedReportIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
         val dedupedLifts = mutableListOf<TrackedMainLift>()
         val seenKeys = mutableSetOf<String>()
@@ -121,7 +130,8 @@ data class DashboardLayoutPreferences(
             recentRidesCount = recentRidesCount.coerceIn(MIN_RECENT_COUNT, MAX_RECENT_COUNT),
             recentWorkoutsCount = recentWorkoutsCount.coerceIn(MIN_RECENT_COUNT, MAX_RECENT_COUNT),
             recentHcActivitiesCount = recentHcActivitiesCount.coerceIn(MIN_RECENT_COUNT, MAX_RECENT_COUNT),
-            trackedMainLifts = finalLifts
+            trackedMainLifts = finalLifts,
+            pinnedReportIds = cleanPinned
         )
     }
 
@@ -146,6 +156,36 @@ data class DashboardLayoutPreferences(
         val updated = collapsedSections.toMutableSet()
         if (!updated.add(section.key)) updated.remove(section.key)
         return copy(collapsedSections = updated).normalized()
+    }
+
+    fun togglePinnedReport(reportId: String): DashboardLayoutPreferences {
+        val clean = reportId.trim()
+        if (clean.isBlank()) return this
+        val updated = pinnedReportIds.toMutableList()
+        return if (updated.remove(clean)) {
+            copy(pinnedReportIds = updated).normalized()
+        } else {
+            updated += clean
+            val unhidden = hiddenSections - DashboardSectionId.PINNED_REPORTS.key
+            copy(pinnedReportIds = updated, hiddenSections = unhidden).normalized()
+        }
+    }
+
+    fun unpinReport(reportId: String): DashboardLayoutPreferences {
+        val clean = reportId.trim()
+        if (clean !in pinnedReportIds) return this
+        return copy(pinnedReportIds = pinnedReportIds - clean).normalized()
+    }
+
+    fun movePinnedReport(reportId: String, direction: Int): DashboardLayoutPreferences {
+        val current = pinnedReportIds.toMutableList()
+        val idx = current.indexOf(reportId)
+        if (idx < 0) return this
+        val target = (idx + direction).coerceIn(0, current.lastIndex)
+        if (target == idx) return this
+        val item = current.removeAt(idx)
+        current.add(target, item)
+        return copy(pinnedReportIds = current).normalized()
     }
 
     companion object {

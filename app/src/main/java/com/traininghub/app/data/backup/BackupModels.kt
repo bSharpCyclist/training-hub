@@ -12,6 +12,7 @@ import com.traininghub.app.data.local.HrSessionEntity
 import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
+import com.traininghub.app.data.local.SavedReportEntity
 import com.traininghub.app.data.local.StravaBikeEntity
 import com.traininghub.app.data.local.StravaLiftHrEntity
 import com.traininghub.app.data.local.StravaRideEntity
@@ -30,7 +31,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 const val CURRENT_BACKUP_FORMAT_VERSION = 1
-const val CURRENT_DB_SCHEMA_VERSION = 6
+const val CURRENT_DB_SCHEMA_VERSION = 7
 const val MIN_BACKUP_PASSPHRASE_LENGTH = 6
 
 enum class RestoreMode {
@@ -126,7 +127,8 @@ data class BackupDatabaseSnapshot(
     val hcDailyMetrics: List<BackupHealthConnectDaily> = emptyList(),
     val hcExercises: List<BackupHealthConnectExercise> = emptyList(),
     val hcExports: List<BackupHealthConnectExport> = emptyList(),
-    val localRides: List<BackupLocalRide> = emptyList()
+    val localRides: List<BackupLocalRide> = emptyList(),
+    val savedReports: List<BackupSavedReport> = emptyList()
 )
 
 @Serializable
@@ -281,7 +283,21 @@ data class BackupCoachMessage(
     val role: String,
     val text: String,
     val proposalJson: String? = null,
+    val reportJson: String? = null,
     val createdAtMs: Long
+)
+
+@Serializable
+data class BackupSavedReport(
+    val id: String,
+    val title: String,
+    val subtitle: String? = null,
+    val prompt: String,
+    val sqlQuery: String,
+    val reportSpecJson: String,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+    val lastRunAtMs: Long
 )
 
 @Serializable
@@ -537,7 +553,7 @@ fun CoachThreadEntity.toBackup() = BackupCoachThread(id, title, createdAtMs, upd
 fun BackupCoachThread.toEntity() = CoachThreadEntity(id, title, createdAtMs, updatedAtMs)
 
 fun CoachMessageEntity.toBackup() = BackupCoachMessage(
-    id, threadId, role, text, proposalJson, createdAtMs
+    id, threadId, role, text, proposalJson, reportJson, createdAtMs
 )
 
 fun BackupCoachMessage.toEntity(preserveId: Boolean = false) = CoachMessageEntity(
@@ -546,7 +562,16 @@ fun BackupCoachMessage.toEntity(preserveId: Boolean = false) = CoachMessageEntit
     role = role,
     text = text,
     proposalJson = proposalJson,
+    reportJson = reportJson,
     createdAtMs = createdAtMs
+)
+
+fun SavedReportEntity.toBackup() = BackupSavedReport(
+    id, title, subtitle, prompt, sqlQuery, reportSpecJson, createdAtMs, updatedAtMs, lastRunAtMs
+)
+
+fun BackupSavedReport.toEntity() = SavedReportEntity(
+    id, title, subtitle, prompt, sqlQuery, reportSpecJson, createdAtMs, updatedAtMs, lastRunAtMs
 )
 
 fun HrSessionEntity.toBackup() = BackupHrSession(
@@ -735,7 +760,8 @@ object BackupMergePlanner {
         val createdAtMs: Long,
         val role: String,
         val text: String,
-        val proposalJson: String?
+        val proposalJson: String?,
+        val reportJson: String?
     )
 
     fun mergeCoachThreads(
@@ -764,14 +790,14 @@ object BackupMergePlanner {
     ): List<CoachMessageEntity> {
         val existingCounts = mutableMapOf<MessageSignature, Int>()
         existing.forEach { msg ->
-            val sig = MessageSignature(msg.threadId, msg.createdAtMs, msg.role, msg.text, msg.proposalJson)
+            val sig = MessageSignature(msg.threadId, msg.createdAtMs, msg.role, msg.text, msg.proposalJson, msg.reportJson)
             existingCounts[sig] = (existingCounts[sig] ?: 0) + 1
         }
 
         val toInsert = mutableListOf<CoachMessageEntity>()
         val sortedIncoming = incoming.sortedWith(compareBy<BackupCoachMessage> { it.createdAtMs }.thenBy { it.id })
         for (inc in sortedIncoming) {
-            val sig = MessageSignature(inc.threadId, inc.createdAtMs, inc.role, inc.text, inc.proposalJson)
+            val sig = MessageSignature(inc.threadId, inc.createdAtMs, inc.role, inc.text, inc.proposalJson, inc.reportJson)
             val remaining = existingCounts[sig] ?: 0
             if (remaining > 0) {
                 existingCounts[sig] = remaining - 1

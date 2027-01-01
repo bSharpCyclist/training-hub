@@ -160,7 +160,24 @@ data class CoachMessageEntity(
     val role: String, // "user" or "model"
     val text: String,
     val proposalJson: String? = null, // Optional RoutineDraft JSON
+    val reportJson: String? = null, // Optional ReportSpec JSON
     val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "saved_reports",
+    indices = [Index("updatedAtMs")]
+)
+data class SavedReportEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val subtitle: String? = null,
+    val prompt: String,
+    val sqlQuery: String,
+    val reportSpecJson: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val lastRunAtMs: Long = System.currentTimeMillis()
 )
 
 @Entity(

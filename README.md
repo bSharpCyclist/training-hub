@@ -2,7 +2,7 @@
 
 A standalone, local-first native Android strength and conditioning app built with **Kotlin, Jetpack Compose, Material 3, and Room SQLite** — no backend server, no required account, and no recurring subscription.
 
-Log lifting workouts hands-free, track custom exercises with accurate equipment-aware volume math, pair your BLE heart rate strap and FTMS air bike directly, sync bidirectionally with Google Health (Android Health Connect), and coach yourself with your existing AI subscription or Gemini API key — with 100% of your data stored locally on your device.
+Log lifting workouts hands-free, track custom exercises with accurate equipment-aware volume math, pair your BLE heart rate strap and FTMS air bike directly, sync bidirectionally with Google Health (Android Health Connect), generate custom natural-language reports & charts that refresh offline on your Dashboard, and coach yourself with your existing AI subscription or Gemini API key — with 100% of your data stored locally on your device.
 
 > **New here?** Install the APK and start logging workouts right away. Optional integrations (BLE sensors, Health Connect, AI Coach) and legacy migrations from **Hevy** or **Strava** live neatly in Settings.
 
@@ -71,13 +71,19 @@ The entire app was **built with Antigravity**, and the repository is structured 
 
 ### Recovery, Analytics & AI Coaching
 - **Bidirectional Google Health / Android Health Connect:** Pull sleep duration and stages, resting HR, overnight HRV (RMSSD), daily steps and calories, body composition, and external activities onto your Dashboard and into AI Coach context — plus automatic Health Connect HR fallback for imported workouts. Export Training Hub strength workouts (with exercises), air-bike rides (with VPR/distance/calories), and 1 Hz HR streams back to Google Health.
-- **Customizable Dashboard & Full History:** Reorder, collapse, or hide Dashboard sections; configure tracked **Main Lifts** (e1RM chart and Best/Latest table) right inside the app; tune recent item counts; browse **All Workouts** and **All Rides** history screens; and log local bodyweight entries.
+- **Natural-Language AI Reports, Saved Reports & Shareable Graphics:** Ask Gemini Coach in plain English for custom breakdowns, trends, or comparisons across lifting sets, workouts, exercises, air-bike rides, HR, bodyweight, and Health Connect recovery.
+  - **Air-Gapped On-Device SQL Sandbox:** Gemini generates and self-heals read-only SQL executed against a disposable in-memory SQLite reporting database (`PRAGMA query_only = ON`) that mirrors Training Hub's smart volume and e1RM math — your main Room database is never directly writable.
+  - **Interactive Report Cards:** View KPI summary tiles, interactive tap/drag bar, stacked-bar, and line charts, compact data tables with friendly formatted column headers, and collapsible SQL inspection.
+  - **Saved Reports & Offline Refresh:** Save any report to re-run its query locally on-device with zero AI tokens whenever you want fresh numbers; rename, delete, or jump back into Coach to refine it.
+  - **Pinned Reports on Dashboard:** Pin saved reports into a customizable **Pinned Reports** Dashboard section with ordering controls, collapsed data tables by default on charted reports, and automatic offline batch refresh whenever training, recovery, or bodyweight data updates.
+  - **Shareable Report Graphics & Copy:** Export crisp 1080px branded PNG report cards via the Android Share Sheet (ready for social media or messaging) or copy formatted plain-text summaries to the clipboard.
+- **Customizable Dashboard & Full History:** Reorder, collapse, or hide Dashboard sections (including **Pinned Reports**); configure tracked **Main Lifts** (e1RM chart and Best/Latest table) right inside the app; tune recent item counts; browse **All Workouts** and **All Rides** history screens; and log local bodyweight entries.
 - **Multi-LLM AI Coach (No Subscription Lock-In):**
-  - **In-App Gemini Coach:** Add a Google AI Studio Gemini API key for multi-turn coaching threads, live model selection, voice dictation, athlete/equipment notes, and a **Routine Review & Approve Editor** that saves directly to your local database.
+  - **In-App Gemini Coach:** Add a Google AI Studio Gemini API key for multi-turn coaching threads, live model selection, voice dictation, athlete/equipment notes, natural-language report generation, and a **Routine Review & Approve Editor** that saves directly to your local database.
   - **Share & Import Bridge (Claude, ChatGPT, Gemini mobile apps):** 1-tap **Share to AI Coach** exports your training history, PRs, HR, recovery metrics, and JSON schema via the Android Share Sheet / clipboard so you can use your existing consumer AI subscription, then paste or share routine JSON back into Training Hub — zero API keys required.
 
 ### Privacy & Portability
-- **Encrypted Portable Backup & Restore:** Export all 17 local Room tables plus preferences as a compressed `.json.gz` snapshot to Google Drive (SAF) or via Quick Share. Supports **Merge** (great for phone ↔ tablet) and **Replace** restore modes, with optional passphrase-encrypted (`AES-256-GCM`) credential bundling.
+- **Encrypted Portable Backup & Restore:** Export all 18 local Room tables (including Coach threads/messages and saved reports) plus preferences (including pinned Dashboard reports) as a compressed `.json.gz` snapshot to Google Drive (SAF) or via Quick Share. Supports **Merge** (great for phone ↔ tablet) and **Replace** restore modes, with optional passphrase-encrypted (`AES-256-GCM`) credential bundling.
 - **100% Local-First Security:** Zero external backend servers, zero accounts, and zero telemetry. All optional API keys, OAuth tokens, and preferences are encrypted on-device in Android Keystore (`AES-256-GCM`).
 
 ---
@@ -118,7 +124,7 @@ Coming from another app? Expand **Settings → 7. Import Data & Migration (Optio
 
 ## Customization & Developer Configuration
 
-- **In-App (No Code Changes):** Dashboard section order/visibility/collapse, **Main Lifts** e1RM picker, recent history counts, **Tonal Equipment Pack** toggle, Max HR, Athlete & Equipment Notes, Air-Bike interval presets, and Voice trigger modes are all configurable inside the app and included in backups.
+- **In-App (No Code Changes):** Dashboard section order/visibility/collapse, **Pinned Reports**, **Main Lifts** e1RM picker, recent history counts, **Tonal Equipment Pack** toggle, Max HR, Athlete & Equipment Notes, Air-Bike interval presets, and Voice trigger modes are all configurable inside the app and included in backups.
 - **Source Defaults (`app/src/main/java/com/traininghub/app/TrainingConfig.kt`):** Edit `MAIN_LIFTS` for fresh-install default tracked lifts, `AIRBIKE_TARGET_RPM` / `AIRBIKE_LEVEL_UP_RPM` / `SPRINT_*` constants for air-bike sprint detection and target thresholds, or `FALLBACK_GEMINI_MODELS` for offline model defaults.
 
 ---
@@ -147,10 +153,10 @@ To cut a signed release:
    ```
 4. After merging to `main`, create and push a version tag:
    ```bash
-   git tag -a v1.0.16 -m "Release v1.0.16"
-   git push origin v1.0.16
+   git tag -a v1.0.17 -m "Release v1.0.17"
+   git push origin v1.0.17
    ```
-   GitHub Actions automatically runs unit tests, builds and signs the APK, and attaches `TrainingHub-v1.0.16-release.apk` to the GitHub Release.
+   GitHub Actions automatically runs unit tests, builds and signs the APK, and attaches `TrainingHub-v1.0.17-release.apk` to the GitHub Release.
 
 ---
 

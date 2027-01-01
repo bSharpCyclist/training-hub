@@ -9,6 +9,7 @@ import com.traininghub.app.data.backup.BackupDecryptionException
 import com.traininghub.app.data.backup.BackupEnvelope
 import com.traininghub.app.data.backup.BackupMergePlanner
 import com.traininghub.app.data.backup.BackupPreferencesSnapshot
+import com.traininghub.app.data.backup.BackupSavedReport
 import com.traininghub.app.data.backup.CURRENT_BACKUP_FORMAT_VERSION
 import com.traininghub.app.data.backup.CURRENT_DB_SCHEMA_VERSION
 import com.traininghub.app.data.backup.toBackup
@@ -25,6 +26,7 @@ import com.traininghub.app.data.local.HrSessionEntity
 import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
+import com.traininghub.app.data.local.SavedReportEntity
 import com.traininghub.app.data.local.StravaBikeEntity
 import com.traininghub.app.data.local.StravaLiftHrEntity
 import com.traininghub.app.data.local.StravaRideEntity
@@ -53,16 +55,16 @@ class BackupRestoreTest {
             .toSet()
 
     @Test
-    fun `backup schema covers all 17 Room entities with 1-to-1 field parity`() {
+    fun `backup schema covers all 18 Room entities with 1-to-1 field parity`() {
         assertEquals(
             "CURRENT_DB_SCHEMA_VERSION must match latest Room migration",
-            TrainingHubDatabase.MIGRATION_5_6.endVersion,
+            TrainingHubDatabase.MIGRATION_6_7.endVersion,
             CURRENT_DB_SCHEMA_VERSION
         )
 
-        // Ensure BackupDatabaseSnapshot exposes all 17 Room tables
+        // Ensure BackupDatabaseSnapshot exposes all 18 Room tables
         val snapshotFields = declaredFieldNames(BackupDatabaseSnapshot::class.java)
-        assertEquals(17, snapshotFields.size)
+        assertEquals(18, snapshotFields.size)
 
         val pairs = listOf(
             WorkoutEntity::class.java to com.traininghub.app.data.backup.BackupWorkout::class.java,
@@ -81,9 +83,10 @@ class BackupRestoreTest {
             HealthConnectDailyEntity::class.java to com.traininghub.app.data.backup.BackupHealthConnectDaily::class.java,
             HealthConnectExerciseEntity::class.java to com.traininghub.app.data.backup.BackupHealthConnectExercise::class.java,
             HealthConnectExportEntity::class.java to com.traininghub.app.data.backup.BackupHealthConnectExport::class.java,
-            LocalRideEntity::class.java to com.traininghub.app.data.backup.BackupLocalRide::class.java
+            LocalRideEntity::class.java to com.traininghub.app.data.backup.BackupLocalRide::class.java,
+            SavedReportEntity::class.java to BackupSavedReport::class.java
         )
-        assertEquals(17, pairs.size)
+        assertEquals(18, pairs.size)
 
         pairs.forEach { (entityClass, dtoClass) ->
             assertEquals(
@@ -192,7 +195,19 @@ class BackupRestoreTest {
             role = "model",
             text = "Bump VPR from 4 to 5 when you clear 85 rpm across sprints.",
             proposalJson = null,
+            reportJson = """{"title":"Sprint RPM","summary":"Upward trend."}""",
             createdAtMs = 1_766_300_000_000L
+        )
+        val savedReport = SavedReportEntity(
+            id = "rep_1",
+            title = "Monthly Bench Volume",
+            subtitle = "Jan–Jun 2026",
+            prompt = "Show monthly bench volume",
+            sqlQuery = "SELECT month, SUM(volume_lb) AS vol FROM rpt_sets GROUP BY month",
+            reportSpecJson = """{"title":"Monthly Bench Volume","sql":"SELECT month, SUM(volume_lb) AS vol FROM rpt_sets GROUP BY month"}""",
+            createdAtMs = 1_766_300_000_000L,
+            updatedAtMs = 1_766_350_000_000L,
+            lastRunAtMs = 1_766_350_000_000L
         )
         val hrSession = HrSessionEntity(
             id = "hr_1",
@@ -329,7 +344,8 @@ class BackupRestoreTest {
                 hcDailyMetrics = listOf(hcDaily.toBackup()),
                 hcExercises = listOf(hcExercise.toBackup()),
                 hcExports = listOf(hcExport.toBackup()),
-                localRides = listOf(localRide.toBackup())
+                localRides = listOf(localRide.toBackup()),
+                savedReports = listOf(savedReport.toBackup())
             ),
             preferences = prefs,
             encryptedCredentials = null
@@ -362,6 +378,21 @@ class BackupRestoreTest {
         assertEquals(hcExercise, decoded.database.hcExercises.single().toEntity())
         assertEquals(hcExport, decoded.database.hcExports.single().toEntity())
         assertEquals(localRide.copy(isInProgress = false), decoded.database.localRides.single().toEntity())
+        assertEquals(savedReport, decoded.database.savedReports.single().toEntity())
+
+        // Verify v6 backups without savedReports or reportJson decode cleanly
+        val legacyV6Json = """
+            {
+              "formatVersion": 1,
+              "dbSchemaVersion": 6,
+              "database": {
+                "coachMessages": [{"id": 1, "threadId": "t1", "role": "model", "text": "Hi", "createdAtMs": 1000}]
+              }
+            }
+        """.trimIndent()
+        val decodedV6 = BackupCodec.readEnvelope(ByteArrayInputStream(legacyV6Json.toByteArray(StandardCharsets.UTF_8)))
+        assertTrue(decodedV6.database.savedReports.isEmpty())
+        assertNull(decodedV6.database.coachMessages.single().reportJson)
 
         val preview = decoded.toPreview("training-hub-backup-2026-12-28.json.gz")
         assertEquals(1, preview.workoutCount)

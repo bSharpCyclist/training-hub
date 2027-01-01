@@ -73,7 +73,8 @@ class BackupRepository(
             hcDailyMetrics = dao.getAllHealthConnectDaily().map { it.toBackup() },
             hcExercises = dao.getAllHealthConnectExercises().map { it.toBackup() },
             hcExports = dao.getAllHealthConnectExports().map { it.toBackup() },
-            localRides = dao.getAllLocalRides().filter { !it.isInProgress }.map { it.toBackup() }
+            localRides = dao.getAllLocalRides().filter { !it.isInProgress }.map { it.toBackup() },
+            savedReports = dao.getAllSavedReports().map { it.toBackup() }
         )
 
         BackupEnvelope(
@@ -171,7 +172,7 @@ class BackupRepository(
             val dbSnap = envelope.database
             var insertedCoachMessages = 0
 
-            // 2. Atomically apply all 17 Room tables
+            // 2. Atomically apply all 18 Room tables
             database.withTransaction {
                 if (mode == RestoreMode.REPLACE) {
                     dao.clearAllTablesForRestore()
@@ -221,6 +222,9 @@ class BackupRepository(
                 }
                 if (dbSnap.localRides.isNotEmpty()) {
                     dao.upsertLocalRides(dbSnap.localRides.map { it.toEntity() })
+                }
+                if (dbSnap.savedReports.isNotEmpty()) {
+                    dao.upsertSavedReports(dbSnap.savedReports.map { it.toEntity() })
                 }
 
                 // Coach threads & auto-increment messages

@@ -167,6 +167,14 @@ fun CustomizeDashboardDialog(
                                                         .padding(vertical = 2.dp)
                                                 )
                                             }
+                                            if (section == DashboardSectionId.PINNED_REPORTS) {
+                                                Text(
+                                                    text = "· ${preferences.pinnedReportIds.size} pinned",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -45,13 +45,23 @@ data class GeminiContent(
 data class GeminiPart(
     val text: String? = null,
     val thought: Boolean? = null,
-    val functionCall: GeminiFunctionCall? = null
+    val thoughtSignature: String? = null,
+    val functionCall: GeminiFunctionCall? = null,
+    val functionResponse: GeminiFunctionResponse? = null
 )
 
 @Serializable
 data class GeminiFunctionCall(
+    val id: String? = null,
     val name: String,
     val args: JsonObject? = null
+)
+
+@Serializable
+data class GeminiFunctionResponse(
+    val id: String? = null,
+    val name: String,
+    val response: JsonObject
 )
 
 @Serializable

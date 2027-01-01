@@ -36,10 +36,15 @@ import com.traininghub.app.data.local.HealthConnectExportEntity
 import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.RoutineEntity
 import com.traininghub.app.data.local.RoutineFolderEntity
+import com.traininghub.app.data.local.SavedReportEntity
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingDao
+import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.strava.StravaAuthManager
+import com.traininghub.app.data.reporting.ReportSpec
+import com.traininghub.app.data.reporting.ReportingEngine
 import com.traininghub.app.data.repository.AiCoachBridge
+import kotlinx.serialization.encodeToString
 import com.traininghub.app.data.repository.AiCoachPromptMode
 import com.traininghub.app.data.repository.ExerciseLibraryRepository
 import com.traininghub.app.data.repository.GeminiCoachRepository
@@ -78,7 +83,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -106,6 +114,7 @@ class MainViewModel(
     private val credentials: SecureCredentialStore,
     private val syncRepo: TrainingSyncRepository,
     private val coachRepo: GeminiCoachRepository,
+    private val reportingEngine: ReportingEngine,
     private val exerciseLibraryRepo: ExerciseLibraryRepository,
     private val routineRepo: RoutineRepository,
     private val stravaAuth: StravaAuthManager,
@@ -288,11 +297,23 @@ class MainViewModel(
     private val _isCoachSending = MutableStateFlow(false)
     val isCoachSending: StateFlow<Boolean> = _isCoachSending.asStateFlow()
 
+    private val _coachStatusText = MutableStateFlow<String?>(null)
+    val coachStatusText: StateFlow<String?> = _coachStatusText.asStateFlow()
+
     private val _coachError = MutableStateFlow<String?>(null)
     val coachError: StateFlow<String?> = _coachError.asStateFlow()
 
     private val _coachPrefill = MutableStateFlow<String?>(null)
     val coachPrefill: StateFlow<String?> = _coachPrefill.asStateFlow()
+
+    val savedReports: StateFlow<List<SavedReportEntity>> = dao.observeSavedReports()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _refreshingReportId = MutableStateFlow<String?>(null)
+    val refreshingReportId: StateFlow<String?> = _refreshingReportId.asStateFlow()
+
+    private val _reportBanner = MutableStateFlow<String?>(null)
+    val reportBanner: StateFlow<String?> = _reportBanner.asStateFlow()
 
     private val _activeRideDetail = MutableStateFlow<RideDetailData?>(null)
     val activeRideDetail: StateFlow<RideDetailData?> = _activeRideDetail.asStateFlow()
@@ -339,6 +360,44 @@ class MainViewModel(
         // Refresh Health Connect availability & permissions on startup
         viewModelScope.launch {
             healthConnectRepo.refreshStatus()
+        }
+
+        // Automatically refresh pinned Dashboard reports offline (zero Gemini calls) when data changes
+        viewModelScope.launch(Dispatchers.IO) {
+            dashboardData
+                .map { d ->
+                    if (d.allWorkouts.isEmpty() && d.rideRows.isEmpty() && !d.healthConnect.hasAnyData) {
+                        null
+                    } else {
+                        "${d.allWorkouts.size}|${d.allWorkouts.sumOf { it.volumeLb }}|" +
+                            "${d.rideRows.size}|${d.healthConnect.latestSleepDate}|" +
+                            "${d.healthConnect.latestSleepMin}|${d.latestBodyweightDate}|${d.latestBodyweightLb}"
+                    }
+                }
+                .filterNotNull()
+                .distinctUntilChanged()
+                .collect {
+                    val pinnedIds = _dashboardPreferences.value.pinnedReportIds
+                    if (pinnedIds.isEmpty()) return@collect
+                    val reportsById = dao.getAllSavedReports().associateBy { it.id }
+                    val pinned = pinnedIds.mapNotNull { reportsById[it] }
+                    if (pinned.isEmpty()) return@collect
+                    val outcomes = runCatching { reportingEngine.refreshSavedReportsBatch(pinned) }
+                        .getOrNull() ?: return@collect
+                    val now = System.currentTimeMillis()
+                    val updated = pinned.mapNotNull { saved ->
+                        val spec = outcomes[saved.id]?.getOrNull() ?: return@mapNotNull null
+                        saved.copy(
+                            subtitle = spec.subtitle ?: saved.subtitle,
+                            reportSpecJson = NetworkModule.json.encodeToString(spec),
+                            updatedAtMs = now,
+                            lastRunAtMs = now
+                        )
+                    }
+                    if (updated.isNotEmpty()) {
+                        dao.upsertSavedReports(updated)
+                    }
+                }
         }
 
         // Keep Settings cache counts and bike list fresh
@@ -609,13 +668,138 @@ class MainViewModel(
         val threadId = _activeThreadId.value
         viewModelScope.launch {
             _isCoachSending.value = true
+            _coachStatusText.value = "Starting analysis…"
             _coachError.value = null
-            val result = coachRepo.sendMessage(threadId, prompt)
+            val result = coachRepo.sendMessage(threadId, prompt) { status ->
+                _coachStatusText.value = status
+            }
             result.onFailure { err ->
                 _coachError.value = err.message ?: "Failed to contact Gemini."
             }
+            _coachStatusText.value = null
             _isCoachSending.value = false
         }
+    }
+
+    // --- Saved Natural-Language Reports (Offline Refreshable) ---
+
+    fun setReportBanner(message: String?) {
+        _reportBanner.value = message
+    }
+
+    fun saveReportFromCoach(report: ReportSpec) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val encoded = NetworkModule.json.encodeToString(report)
+            val entity = SavedReportEntity(
+                id = "report_${UUID.randomUUID()}",
+                title = report.title.trim().ifBlank { "Saved Report" },
+                subtitle = report.subtitle,
+                prompt = report.prompt,
+                sqlQuery = report.sql.orEmpty(),
+                reportSpecJson = encoded,
+                createdAtMs = now,
+                updatedAtMs = now,
+                lastRunAtMs = now
+            )
+            dao.upsertSavedReport(entity)
+            _reportBanner.value = "Saved \"${entity.title}\" — refresh it offline anytime."
+        }
+    }
+
+    fun refreshSavedReport(reportId: String) {
+        if (_refreshingReportId.value != null) return
+        viewModelScope.launch {
+            _refreshingReportId.value = reportId
+            _reportBanner.value = null
+            val saved = withContext(Dispatchers.IO) { dao.getSavedReport(reportId) }
+            if (saved != null) {
+                val refreshed = reportingEngine.refreshSavedReport(saved)
+                refreshed.fold(
+                    onSuccess = { spec ->
+                        val now = System.currentTimeMillis()
+                        val updated = saved.copy(
+                            subtitle = spec.subtitle ?: saved.subtitle,
+                            reportSpecJson = NetworkModule.json.encodeToString(spec),
+                            updatedAtMs = now,
+                            lastRunAtMs = now
+                        )
+                        withContext(Dispatchers.IO) { dao.upsertSavedReport(updated) }
+                        _reportBanner.value = "Refreshed \"${saved.title}\" (${spec.rowCount} rows) offline."
+                    },
+                    onFailure = { err ->
+                        _reportBanner.value = "Refresh failed: ${err.message ?: "Could not run SQL."}"
+                    }
+                )
+            }
+            _refreshingReportId.value = null
+        }
+    }
+
+    fun renameSavedReport(reportId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.renameSavedReport(reportId, clean, System.currentTimeMillis())
+        }
+    }
+
+    fun togglePinReportToDashboard(reportId: String) {
+        val wasPinned = _dashboardPreferences.value.isReportPinned(reportId)
+        persistDashboardPreferences { it.togglePinnedReport(reportId) }
+        val nowPinned = _dashboardPreferences.value.isReportPinned(reportId)
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = dao.getSavedReport(reportId)
+            val label = saved?.title ?: "report"
+            if (!wasPinned && nowPinned) {
+                _reportBanner.value = "Pinned \"$label\" to Dashboard."
+                if (saved != null) {
+                    reportingEngine.refreshSavedReport(saved).onSuccess { spec ->
+                        val now = System.currentTimeMillis()
+                        dao.upsertSavedReport(
+                            saved.copy(
+                                subtitle = spec.subtitle ?: saved.subtitle,
+                                reportSpecJson = NetworkModule.json.encodeToString(spec),
+                                updatedAtMs = now,
+                                lastRunAtMs = now
+                            )
+                        )
+                    }
+                }
+            } else if (wasPinned && !nowPinned) {
+                _reportBanner.value = "Unpinned \"$label\" from Dashboard."
+            }
+        }
+    }
+
+    fun movePinnedReport(reportId: String, direction: Int) {
+        persistDashboardPreferences { it.movePinnedReport(reportId, direction) }
+    }
+
+    fun deleteSavedReport(reportId: String) {
+        persistDashboardPreferences { it.unpinReport(reportId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteSavedReport(reportId)
+            _reportBanner.value = "Removed saved report."
+        }
+    }
+
+    fun prepareRefineReportCoachPrompt(saved: SavedReportEntity) {
+        startNewCoachThread()
+        _coachPrefill.value = buildString {
+            append("Refine my saved report \"${saved.title}\"")
+            if (saved.prompt.isNotBlank()) {
+                append(" (original request: \"${saved.prompt}\")")
+            }
+            append(". Current SQL:\n")
+            append(saved.sqlQuery)
+            append("\nPlease update it to: ")
+        }
+    }
+
+    fun prepareNewReportCoachPrompt(prompt: String) {
+        startNewCoachThread()
+        _coachPrefill.value = prompt
     }
 
     // --- Local-First Routines, Folders & Multi-LLM AI Coach Bridge (Options A & D) ---
@@ -2253,6 +2437,7 @@ class MainViewModel(
         private val credentials: SecureCredentialStore,
         private val syncRepo: TrainingSyncRepository,
         private val coachRepo: GeminiCoachRepository,
+        private val reportingEngine: ReportingEngine,
         private val exerciseLibraryRepo: ExerciseLibraryRepository,
         private val routineRepo: RoutineRepository,
         private val stravaAuth: StravaAuthManager,
@@ -2273,6 +2458,7 @@ class MainViewModel(
                 credentials = credentials,
                 syncRepo = syncRepo,
                 coachRepo = coachRepo,
+                reportingEngine = reportingEngine,
                 exerciseLibraryRepo = exerciseLibraryRepo,
                 routineRepo = routineRepo,
                 stravaAuth = stravaAuth,
