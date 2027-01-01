@@ -83,7 +83,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -357,6 +360,44 @@ class MainViewModel(
         // Refresh Health Connect availability & permissions on startup
         viewModelScope.launch {
             healthConnectRepo.refreshStatus()
+        }
+
+        // Automatically refresh pinned Dashboard reports offline (zero Gemini calls) when data changes
+        viewModelScope.launch(Dispatchers.IO) {
+            dashboardData
+                .map { d ->
+                    if (d.allWorkouts.isEmpty() && d.rideRows.isEmpty() && !d.healthConnect.hasAnyData) {
+                        null
+                    } else {
+                        "${d.allWorkouts.size}|${d.allWorkouts.sumOf { it.volumeLb }}|" +
+                            "${d.rideRows.size}|${d.healthConnect.latestSleepDate}|" +
+                            "${d.healthConnect.latestSleepMin}|${d.latestBodyweightDate}|${d.latestBodyweightLb}"
+                    }
+                }
+                .filterNotNull()
+                .distinctUntilChanged()
+                .collect {
+                    val pinnedIds = _dashboardPreferences.value.pinnedReportIds
+                    if (pinnedIds.isEmpty()) return@collect
+                    val reportsById = dao.getAllSavedReports().associateBy { it.id }
+                    val pinned = pinnedIds.mapNotNull { reportsById[it] }
+                    if (pinned.isEmpty()) return@collect
+                    val outcomes = runCatching { reportingEngine.refreshSavedReportsBatch(pinned) }
+                        .getOrNull() ?: return@collect
+                    val now = System.currentTimeMillis()
+                    val updated = pinned.mapNotNull { saved ->
+                        val spec = outcomes[saved.id]?.getOrNull() ?: return@mapNotNull null
+                        saved.copy(
+                            subtitle = spec.subtitle ?: saved.subtitle,
+                            reportSpecJson = NetworkModule.json.encodeToString(spec),
+                            updatedAtMs = now,
+                            lastRunAtMs = now
+                        )
+                    }
+                    if (updated.isNotEmpty()) {
+                        dao.upsertSavedReports(updated)
+                    }
+                }
         }
 
         // Keep Settings cache counts and bike list fresh
@@ -703,7 +744,40 @@ class MainViewModel(
         }
     }
 
+    fun togglePinReportToDashboard(reportId: String) {
+        val wasPinned = _dashboardPreferences.value.isReportPinned(reportId)
+        persistDashboardPreferences { it.togglePinnedReport(reportId) }
+        val nowPinned = _dashboardPreferences.value.isReportPinned(reportId)
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = dao.getSavedReport(reportId)
+            val label = saved?.title ?: "report"
+            if (!wasPinned && nowPinned) {
+                _reportBanner.value = "Pinned \"$label\" to Dashboard."
+                if (saved != null) {
+                    reportingEngine.refreshSavedReport(saved).onSuccess { spec ->
+                        val now = System.currentTimeMillis()
+                        dao.upsertSavedReport(
+                            saved.copy(
+                                subtitle = spec.subtitle ?: saved.subtitle,
+                                reportSpecJson = NetworkModule.json.encodeToString(spec),
+                                updatedAtMs = now,
+                                lastRunAtMs = now
+                            )
+                        )
+                    }
+                }
+            } else if (wasPinned && !nowPinned) {
+                _reportBanner.value = "Unpinned \"$label\" from Dashboard."
+            }
+        }
+    }
+
+    fun movePinnedReport(reportId: String, direction: Int) {
+        persistDashboardPreferences { it.movePinnedReport(reportId, direction) }
+    }
+
     fun deleteSavedReport(reportId: String) {
+        persistDashboardPreferences { it.unpinReport(reportId) }
         viewModelScope.launch(Dispatchers.IO) {
             dao.deleteSavedReport(reportId)
             _reportBanner.value = "Removed saved report."

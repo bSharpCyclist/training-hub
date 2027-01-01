@@ -601,7 +601,17 @@ private fun TrainingHubRoot(
                         },
                         onOpenAllWorkouts = { navController.navigate(ROUTE_ALL_WORKOUTS) },
                         onOpenAllRides = { navController.navigate(ROUTE_ALL_RIDES) },
-                        onOpenSavedReports = { navController.navigate(ROUTE_SAVED_REPORTS) }
+                        onOpenSavedReports = { navController.navigate(ROUTE_SAVED_REPORTS) },
+                        savedReports = savedReports,
+                        refreshingReportId = refreshingReportId,
+                        onTogglePinReport = { id -> viewModel.togglePinReportToDashboard(id) },
+                        onMovePinnedReport = { id, dir -> viewModel.movePinnedReport(id, dir) },
+                        onRefreshSavedReport = { id -> viewModel.refreshSavedReport(id) },
+                        onShareReportGraphic = onShareReportGraphic,
+                        onCopyReportSummary = { report ->
+                            onCopyPlainText(ReportHydrator.formatReportAsPlainText(report))
+                            viewModel.setReportBanner("Copied report summary to clipboard.")
+                        }
                     )
                 }
 
@@ -740,6 +750,7 @@ private fun TrainingHubRoot(
                 composable(ROUTE_SAVED_REPORTS) {
                     SavedReportsScreen(
                         reports = savedReports,
+                        pinnedReportIds = dashboardPreferences.pinnedReportIds,
                         refreshingReportId = refreshingReportId,
                         statusBanner = reportBanner,
                         onBack = { navController.popBackStack() },
@@ -749,6 +760,7 @@ private fun TrainingHubRoot(
                             navigateToTab(MainTab.Coach)
                         },
                         onRefreshReport = { id -> viewModel.refreshSavedReport(id) },
+                        onTogglePinReport = { id -> viewModel.togglePinReportToDashboard(id) },
                         onRenameReport = { id, title -> viewModel.renameSavedReport(id, title) },
                         onDeleteReport = { id -> viewModel.deleteSavedReport(id) },
                         onShareReportGraphic = onShareReportGraphic,

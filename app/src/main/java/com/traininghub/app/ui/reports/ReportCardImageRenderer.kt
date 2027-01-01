@@ -550,10 +550,19 @@ object ReportCardImageRenderer {
         rows: List<List<String>>,
         numericIndices: List<Int>
     ) {
-        val visibleCols = columns.take(5)
+        val visibleCols = columns.take(5).map { ReportHydrator.formatColumnHeader(it) }
         val colCount = visibleCols.size.coerceAtLeast(1)
         val innerLeft = bounds.left + 28f
-        val colW = (bounds.width() - 56f) / colCount
+        val availWidth = (bounds.width() - 56f).coerceAtLeast(100f)
+        val weightDps = ReportHydrator.computeColumnWidthsDp(visibleCols, rows, numericIndices)
+        val totalWeight = weightDps.sum().coerceAtLeast(1).toFloat()
+        val colWidths = weightDps.map { (it / totalWeight) * availWidth }
+        val colStarts = FloatArray(colCount)
+        var accX = innerLeft
+        for (i in 0 until colCount) {
+            colStarts[i] = accX
+            accX += colWidths[i]
+        }
         var y = bounds.top + 20f
 
         val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ELEVATED_COLOR }
@@ -565,9 +574,11 @@ object ReportCardImageRenderer {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         visibleCols.forEachIndexed { cIdx, col ->
+            val cw = colWidths[cIdx]
+            val startX = colStarts[cIdx]
             hPaint.textAlign = if (cIdx in numericIndices) Paint.Align.RIGHT else Paint.Align.LEFT
-            val x = if (cIdx in numericIndices) innerLeft + (cIdx + 1) * colW - 8f else innerLeft + cIdx * colW + 4f
-            canvas.drawText(trimToWidth(col, hPaint, colW - 14f), x, y + 30f, hPaint)
+            val x = if (cIdx in numericIndices) startX + cw - 8f else startX + 4f
+            canvas.drawText(trimToWidth(col, hPaint, cw - 14f), x, y + 30f, hPaint)
         }
         y += 54f
 
@@ -584,10 +595,12 @@ object ReportCardImageRenderer {
                 canvas.drawLine(innerLeft, y, bounds.right - 28f, y, divPaint)
             }
             visibleCols.indices.forEach { cIdx ->
+                val cw = colWidths[cIdx]
+                val startX = colStarts[cIdx]
                 val text = row.getOrElse(cIdx) { "" }
                 rPaint.textAlign = if (cIdx in numericIndices) Paint.Align.RIGHT else Paint.Align.LEFT
-                val x = if (cIdx in numericIndices) innerLeft + (cIdx + 1) * colW - 8f else innerLeft + cIdx * colW + 4f
-                canvas.drawText(trimToWidth(text, rPaint, colW - 14f), x, y + 32f, rPaint)
+                val x = if (cIdx in numericIndices) startX + cw - 8f else startX + 4f
+                canvas.drawText(trimToWidth(text, rPaint, cw - 14f), x, y + 32f, rPaint)
             }
             y += 48f
         }

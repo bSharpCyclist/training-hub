@@ -114,6 +114,58 @@ class DashboardCustomizationTest {
     }
 
     @Test
+    fun pinnedReports_toggleAutoUnhidesReorderUnpinDedupeAndBackwardCompat() {
+        var prefs = DashboardLayoutPreferences(
+            hiddenSections = setOf(DashboardSectionId.PINNED_REPORTS.key)
+        )
+        assertTrue(prefs.isHidden(DashboardSectionId.PINNED_REPORTS))
+
+        // Pinning a report automatically unhides PINNED_REPORTS
+        prefs = prefs.togglePinnedReport("r1")
+        assertFalse(prefs.isHidden(DashboardSectionId.PINNED_REPORTS))
+        assertTrue(prefs.isReportPinned("r1"))
+        assertEquals(listOf("r1"), prefs.pinnedReportIds)
+
+        prefs = prefs.togglePinnedReport("r2")
+        prefs = prefs.togglePinnedReport("r3")
+        assertEquals(listOf("r1", "r2", "r3"), prefs.pinnedReportIds)
+
+        // Move r3 up, move r1 down
+        prefs = prefs.movePinnedReport("r3", -1)
+        assertEquals(listOf("r1", "r3", "r2"), prefs.pinnedReportIds)
+        prefs = prefs.movePinnedReport("r1", +1)
+        assertEquals(listOf("r3", "r1", "r2"), prefs.pinnedReportIds)
+        // Out-of-bounds move is a safe no-op
+        prefs = prefs.movePinnedReport("r3", -1)
+        assertEquals(listOf("r3", "r1", "r2"), prefs.pinnedReportIds)
+
+        // Toggle off and explicit unpin
+        prefs = prefs.togglePinnedReport("r1")
+        assertFalse(prefs.isReportPinned("r1"))
+        assertEquals(listOf("r3", "r2"), prefs.pinnedReportIds)
+        prefs = prefs.unpinReport("r3")
+        assertEquals(listOf("r2"), prefs.pinnedReportIds)
+
+        // Normalization trims, removes blanks, and deduplicates preserving order
+        val dirty = prefs.copy(pinnedReportIds = listOf(" r2 ", "", "r4", "r2", "  ", "r4"))
+            .normalized()
+        assertEquals(listOf("r2", "r4"), dirty.pinnedReportIds)
+
+        // Round-trip via DashboardPreferencesCodec & BackupEnvelope
+        val encoded = DashboardPreferencesCodec.encode(dirty)
+        val decoded = DashboardPreferencesCodec.decode(encoded)
+        assertEquals(listOf("r2", "r4"), decoded.pinnedReportIds)
+
+        // Backward-compat: legacy JSON without pinnedReportIds decodes safely with empty list
+        val legacyJson = """
+            {"sectionOrder":["quick_launchers","summary_kpis","main_lifts","weekly_volume","air_bike","recent_workouts","recovery_health"],"hiddenSections":[],"collapsedSections":["recovery_health"],"recentRidesCount":3,"recentWorkoutsCount":3,"recentHcActivitiesCount":3}
+        """.trimIndent()
+        val legacyDecoded = DashboardPreferencesCodec.decode(legacyJson)
+        assertTrue(legacyDecoded.pinnedReportIds.isEmpty())
+        assertTrue(DashboardSectionId.PINNED_REPORTS in legacyDecoded.orderedSections())
+    }
+
+    @Test
     fun customMainLifts_tracksNonBarbellWeightedAndSurvivesExerciseRename() {
         val day1 = 1_700_000_000_000L
         val day2 = day1 + 7L * 86_400_000L

@@ -2,6 +2,9 @@ package com.traininghub.app.data.reporting
 
 import java.text.DecimalFormat
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -35,7 +38,7 @@ object ReportHydrator {
         }
         val table = if (queryResult.columns.isNotEmpty()) {
             ReportTableSpec(
-                columns = queryResult.columns,
+                columns = queryResult.columns.map { formatColumnHeader(it) },
                 rows = formattedRows,
                 numericColumnIndices = numericColIndices
             )
@@ -287,6 +290,138 @@ object ReportHydrator {
     }
 
     /**
+     * Converts raw SQL column names (e.g. `working_sets`, `volume_lb`, `best_e1rm_lb`) into
+     * compact human-readable headers without underscores while preserving author-formatted SQL
+     * aliases (e.g. `"Volume (lb)"`).
+     */
+    fun formatColumnHeader(rawColumn: String): String {
+        val trimmed = rawColumn.trim()
+        if (trimmed.isEmpty()) return ""
+
+        // Preserve already human-formatted aliases that contain spaces or parentheses
+        if (trimmed.contains(' ') || trimmed.contains('(') || trimmed.contains(')')) {
+            return trimmed.replace('_', ' ').replace(Regex("\\s+"), " ").trim()
+        }
+
+        val lower = trimmed.lowercase()
+        EXACT_HEADER_MAP[lower]?.let { return it }
+
+        // Split snake_case and camelCase boundaries into tokens
+        val expanded = trimmed
+            .replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
+            .replace(Regex("([A-Z]+)([A-Z][a-z])"), "$1_$2")
+        val rawTokens = expanded.split(Regex("[_\\-]+")).filter { it.isNotBlank() }
+        if (rawTokens.isEmpty()) return trimmed
+
+        var unitSuffix = ""
+        val wordTokens = if (rawTokens.size >= 2) {
+            val maybeUnit = UNIT_SUFFIX_MAP[rawTokens.last().lowercase()]
+            if (maybeUnit != null) {
+                unitSuffix = " ($maybeUnit)"
+                rawTokens.dropLast(1)
+            } else {
+                rawTokens
+            }
+        } else {
+            rawTokens
+        }
+
+        val formattedWords = wordTokens.joinToString(" ") { formatHeaderToken(it) }
+        return "$formattedWords$unitSuffix".trim()
+    }
+
+    /**
+     * Computes compact per-column widths (in dp) accounting for 2-line wrapped headers and
+     * sampled data cell lengths so numeric columns stay tight and text columns remain readable.
+     */
+    fun computeColumnWidthsDp(
+        columns: List<String>,
+        rows: List<List<String>>,
+        numericColumnIndices: List<Int>
+    ): List<Int> {
+        val sampleRows = rows.take(20)
+        return columns.mapIndexed { idx, rawHeader ->
+            val header = formatColumnHeader(rawHeader)
+            val words = header.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val longestWord = words.maxOfOrNull { it.length } ?: header.length
+            val wrappedHeaderChars = max(longestWord, ceil(header.length / 2.0).toInt())
+            val maxCellChars = sampleRows.maxOfOrNull { row -> row.getOrElse(idx) { "" }.length } ?: 0
+            val isNumeric = idx in numericColumnIndices
+
+            val estimatedDp = when {
+                isNumeric -> max(wrappedHeaderChars * 7.2 + 20.0, maxCellChars * 7.8 + 18.0)
+                    .roundToInt()
+                    .coerceIn(72, 104)
+                maxCellChars <= 10 && wrappedHeaderChars <= 10 ->
+                    max(wrappedHeaderChars * 7.2 + 20.0, maxCellChars * 7.6 + 20.0)
+                        .roundToInt()
+                        .coerceIn(80, 100)
+                else -> max(wrappedHeaderChars * 7.2 + 22.0, minOf(maxCellChars, 22) * 6.8 + 20.0)
+                    .roundToInt()
+                    .coerceIn(92, 156)
+            }
+            estimatedDp
+        }
+    }
+
+    private fun formatHeaderToken(token: String): String {
+        val lower = token.lowercase()
+        TOKEN_MAP[lower]?.let { return it }
+        return lower.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+        }
+    }
+
+    private val EXACT_HEADER_MAP = mapOf(
+        "local_date" to "Date",
+        "week_start" to "Week",
+        "day_of_week" to "Day",
+        "primary_muscle_group" to "Muscle Group",
+        "secondary_muscles" to "Secondary Muscles",
+        "exercise_title" to "Exercise",
+        "workout_title" to "Workout",
+        "tonal_attachment" to "Attachment",
+        "hrv_rmssd_ms" to "HRV (ms)",
+        "resting_hr_bpm" to "Resting HR",
+        "body_fat_pct" to "Body Fat (%)",
+        "bodyweight_lb" to "Bodyweight (lb)"
+    )
+
+    private val UNIT_SUFFIX_MAP = mapOf(
+        "lb" to "lb",
+        "lbs" to "lb",
+        "kg" to "kg",
+        "km" to "km",
+        "min" to "min",
+        "mins" to "min",
+        "sec" to "sec",
+        "secs" to "sec",
+        "pct" to "%",
+        "percent" to "%",
+        "kcal" to "kcal",
+        "bpm" to "bpm",
+        "ms" to "ms"
+    )
+
+    private val TOKEN_MAP = mapOf(
+        "e1rm" to "e1RM",
+        "rpm" to "RPM",
+        "hr" to "HR",
+        "hrv" to "HRV",
+        "vpr" to "VPR",
+        "rpe" to "RPE",
+        "ble" to "BLE",
+        "id" to "ID",
+        "bw" to "BW",
+        "avg" to "Avg",
+        "max" to "Max",
+        "min" to "Min",
+        "pct" to "%",
+        "vol" to "Volume",
+        "watts" to "Watts"
+    )
+
+    /**
      * Generates clean copyable plain-text summary of a [ReportSpec] for clipboard sharing.
      */
     fun formatReportAsPlainText(report: ReportSpec): String = buildString {
@@ -307,9 +442,10 @@ object ReportHydrator {
         }
         val table = report.table
         if (table != null && table.columns.isNotEmpty() && table.rows.isNotEmpty()) {
+            val friendlyCols = table.columns.map { formatColumnHeader(it) }
             appendLine()
-            appendLine(table.columns.joinToString(" | "))
-            appendLine(table.columns.joinToString(" | ") { "---" })
+            appendLine(friendlyCols.joinToString(" | "))
+            appendLine(friendlyCols.joinToString(" | ") { "---" })
             table.rows.take(30).forEach { row ->
                 appendLine(row.joinToString(" | "))
             }

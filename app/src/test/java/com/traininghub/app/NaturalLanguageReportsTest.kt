@@ -299,6 +299,64 @@ class NaturalLanguageReportsTest {
         assertTrue(plainText.contains("Monthly Volume by Equipment"))
         assertTrue(plainText.contains("41,000 lb"))
         assertTrue(plainText.contains("2026-06"))
+        assertTrue(plainText.contains("Month"))
+        assertTrue(plainText.contains("Volume"))
+    }
+
+    @Test
+    fun `ReportHydrator formats friendly headers and computes compact widths while preserving raw SQL bindings`() {
+        assertEquals("Date", ReportHydrator.formatColumnHeader("local_date"))
+        assertEquals("Week", ReportHydrator.formatColumnHeader("week_start"))
+        assertEquals("Muscle Group", ReportHydrator.formatColumnHeader("primary_muscle_group"))
+        assertEquals("HRV (ms)", ReportHydrator.formatColumnHeader("hrv_rmssd_ms"))
+        assertEquals("Body Fat (%)", ReportHydrator.formatColumnHeader("body_fat_pct"))
+        assertEquals("Avg Sprint RPM", ReportHydrator.formatColumnHeader("avg_sprint_rpm"))
+        assertEquals("Total Volume (lb)", ReportHydrator.formatColumnHeader("total_volume_lb"))
+        assertEquals("Peak e1RM (lb)", ReportHydrator.formatColumnHeader("peakE1rmLb"))
+        assertEquals("Resting HR (bpm)", ReportHydrator.formatColumnHeader("restingHrBpm"))
+        assertEquals("Volume (lb)", ReportHydrator.formatColumnHeader("Volume (lb)"))
+        assertEquals("Avg VPR Level", ReportHydrator.formatColumnHeader("avg_vpr_level"))
+
+        val widths = ReportHydrator.computeColumnWidthsDp(
+            columns = listOf("month", "exercise_title", "total_sets"),
+            rows = listOf(
+                listOf("2026-05", "Bulgarian Split Squat (Dumbbell)", "4"),
+                listOf("2026-06", "Incline Dumbbell Press", "12")
+            ),
+            numericColumnIndices = listOf(2)
+        )
+        assertEquals(3, widths.size)
+        assertTrue("Month width should be 80..100: ${widths[0]}", widths[0] in 80..100)
+        assertTrue("Exercise width should be 92..156: ${widths[1]}", widths[1] in 92..156)
+        assertTrue("Sets width should be 72..104: ${widths[2]}", widths[2] in 72..104)
+        assertTrue("Numeric column should be narrower than long text column: $widths", widths[2] < widths[1])
+
+        // Verify hydrate maps table headers to display names while still resolving raw snake_case columns for KPIs/chart
+        val spec = ReportSpec(
+            title = "Top Exercises",
+            sql = "SELECT exercise_title, total_volume_lb FROM rpt_sets",
+            kpis = listOf(ReportKpi(label = "Total", column = "total_volume_lb", agg = "sum", unit = "lb")),
+            chart = ReportChartSpec(
+                type = "bar",
+                xColumn = "exercise_title",
+                seriesColumns = listOf(ReportSeriesColumnSpec(column = "total_volume_lb", label = "Volume")),
+                yUnit = "lb"
+            )
+        )
+        val res = SqlQueryResult(
+            columns = listOf("exercise_title", "total_volume_lb"),
+            rows = listOf(
+                listOf(SqlCell.TextValue("Bench Press"), SqlCell.RealValue(8_000.0)),
+                listOf(SqlCell.TextValue("Squat"), SqlCell.RealValue(10_000.0))
+            ),
+            totalRowCount = 2,
+            truncated = false
+        )
+        val hydrated = ReportHydrator.hydrate(spec, res, nowMs = 1L)
+        assertEquals(listOf("Exercise", "Total Volume (lb)"), hydrated.table?.columns)
+        assertEquals("18,000 lb", hydrated.kpis.single().value)
+        assertEquals(listOf("Bench Press", "Squat"), hydrated.chart?.xCategories)
+        assertEquals(listOf(8_000.0, 10_000.0), hydrated.chart?.series?.single()?.values)
     }
 
     // --- GeminiCoachRepository multi-turn tool loop ---

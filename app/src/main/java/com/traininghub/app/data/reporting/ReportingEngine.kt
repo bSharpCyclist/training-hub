@@ -199,6 +199,36 @@ class ReportingEngine(
                 }
             }
         }
+
+    /**
+     * Re-executes multiple saved reports inside ONE in-memory SQLite snapshot (zero Gemini calls),
+     * used for automatic offline refresh of reports pinned to the Dashboard.
+     */
+    suspend fun refreshSavedReportsBatch(
+        reports: List<SavedReportEntity>
+    ): Map<String, Result<ReportSpec>> = withContext(Dispatchers.IO) {
+        if (reports.isEmpty()) return@withContext emptyMap()
+        val outcomes = linkedMapOf<String, Result<ReportSpec>>()
+        openSession().use { session ->
+            for (saved in reports) {
+                outcomes[saved.id] = runCatching {
+                    val baseSpec = json.decodeFromString<ReportSpec>(saved.reportSpecJson)
+                    val sql = saved.sqlQuery.ifBlank { baseSpec.sql.orEmpty() }.trim()
+                    require(sql.isNotBlank()) { "This saved report has no SQL query to refresh." }
+                    val queryResult = session.runSql(sql).getOrThrow()
+                    ReportHydrator.hydrate(
+                        template = baseSpec.copy(
+                            title = saved.title,
+                            prompt = saved.prompt,
+                            sql = sql
+                        ),
+                        queryResult = queryResult
+                    )
+                }
+            }
+        }
+        outcomes
+    }
 }
 
 private class AndroidInMemorySqlSession private constructor(

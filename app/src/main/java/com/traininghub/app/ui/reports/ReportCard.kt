@@ -34,6 +34,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
@@ -74,6 +77,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.traininghub.app.data.reporting.ReportChartSpec
 import com.traininghub.app.data.reporting.ReportHydrator
 import com.traininghub.app.data.reporting.ReportSpec
@@ -94,16 +98,28 @@ fun ReportCard(
     lastRunAtMs: Long? = null,
     isSaved: Boolean = false,
     isSavedLibraryMode: Boolean = false,
+    isDashboardMode: Boolean = false,
+    isPinnedToDashboard: Boolean = false,
+    tableInitiallyCollapsed: Boolean = false,
     isRefreshing: Boolean = false,
     onSave: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null,
+    onMovePinnedUp: (() -> Unit)? = null,
+    onMovePinnedDown: (() -> Unit)? = null,
     onShareGraphic: () -> Unit,
     onCopySummary: () -> Unit,
     onRefineInCoach: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
+    val hasChart = report.chart?.let {
+        it.type.lowercase() != "none" && it.xCategories.isNotEmpty() && it.series.isNotEmpty()
+    } == true
     var showSql by remember(report.sql) { mutableStateOf(false) }
+    var showTable by remember(report.sql, tableInitiallyCollapsed, hasChart) {
+        mutableStateOf(!(tableInitiallyCollapsed && hasChart))
+    }
     var showAllRows by remember(report.table) { mutableStateOf(false) }
     var copiedRecently by remember(report.title, report.generatedAtMs) { mutableStateOf(false) }
 
@@ -123,7 +139,7 @@ fun ReportCard(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            // Top badge + optional saved actions
+            // Top badge + optional saved/pinned actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -133,7 +149,11 @@ fun ReportCard(
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
-                        text = if (isSavedLibraryMode) "SAVED REPORT" else "REPORT",
+                        text = when {
+                            isDashboardMode -> "PINNED REPORT"
+                            isSavedLibraryMode -> "SAVED REPORT"
+                            else -> "REPORT"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -150,6 +170,26 @@ fun ReportCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (isDashboardMode && onMovePinnedUp != null) {
+                    IconButton(onClick = onMovePinnedUp, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Move report up",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (isDashboardMode && onMovePinnedDown != null) {
+                    IconButton(onClick = onMovePinnedDown, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Move report down",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (isSavedLibraryMode && onRename != null) {
                     IconButton(onClick = onRename, modifier = Modifier.size(32.dp)) {
                         Icon(
@@ -258,72 +298,114 @@ fun ReportCard(
                 }
             }
 
-            // Table (collapsible after 8 rows)
+            // Table (optionally collapsible when a chart is present, and truncated after 8 rows)
             val table = report.table?.takeIf { it.columns.isNotEmpty() && it.rows.isNotEmpty() }
             if (table != null) {
-                Spacer(Modifier.height(12.dp))
+                val displayColumns = remember(table.columns) {
+                    table.columns.map { ReportHydrator.formatColumnHeader(it) }
+                }
+                val colWidths = remember(displayColumns, table.rows, table.numericColumnIndices) {
+                    ReportHydrator.computeColumnWidthsDp(
+                        columns = displayColumns,
+                        rows = table.rows,
+                        numericColumnIndices = table.numericColumnIndices
+                    )
+                }
                 val visibleRows = if (showAllRows) table.rows else table.rows.take(8)
-                val colWidth = if (table.columns.size <= 3) 104.dp else 94.dp
 
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
+                Spacer(Modifier.height(if (tableInitiallyCollapsed && hasChart) 8.dp else 12.dp))
+                if (tableInitiallyCollapsed && hasChart) {
+                    Row(
                         modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(8.dp)
+                            .fillMaxWidth()
+                            .clickable { showTable = !showTable }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
-                                .padding(vertical = 5.dp)
+                        Text(
+                            text = if (showTable) "Hide data table" else "Show data table (${table.rows.size} rows)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Icon(
+                            imageVector = if (showTable) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showTable) {
+                    Column {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            table.columns.forEachIndexed { idx, header ->
-                                val isNum = idx in table.numericColumnIndices
-                                Text(
-                                    text = header,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = if (isNum) TextAlign.End else TextAlign.Start,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Column(
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(8.dp)
+                            ) {
+                                Row(
                                     modifier = Modifier
-                                        .width(colWidth)
-                                        .padding(horizontal = 6.dp)
-                                )
-                            }
-                        }
-                        visibleRows.forEach { row ->
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            Row(modifier = Modifier.padding(vertical = 5.dp)) {
-                                table.columns.indices.forEach { idx ->
-                                    val isNum = idx in table.numericColumnIndices
-                                    Text(
-                                        text = row.getOrElse(idx) { "" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        textAlign = if (isNum) TextAlign.End else TextAlign.Start,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .width(colWidth)
-                                            .padding(horizontal = 6.dp)
-                                    )
+                                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    displayColumns.forEachIndexed { idx, header ->
+                                        val isNum = idx in table.numericColumnIndices
+                                        val colW = colWidths.getOrElse(idx) { 96 }.dp
+                                        Text(
+                                            text = header,
+                                            style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = if (isNum) TextAlign.End else TextAlign.Start,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .width(colW)
+                                                .padding(horizontal = 6.dp)
+                                        )
+                                    }
+                                }
+                                visibleRows.forEach { row ->
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 5.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        displayColumns.indices.forEach { idx ->
+                                            val isNum = idx in table.numericColumnIndices
+                                            val colW = colWidths.getOrElse(idx) { 96 }.dp
+                                            Text(
+                                                text = row.getOrElse(idx) { "" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                textAlign = if (isNum) TextAlign.End else TextAlign.Start,
+                                                maxLines = if (isNum) 1 else 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .width(colW)
+                                                    .padding(horizontal = 6.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                if (table.rows.size > 8) {
-                    TextButton(
-                        onClick = { showAllRows = !showAllRows },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                    ) {
-                        Text(
-                            text = if (showAllRows) "Show fewer rows" else "Show all ${table.rows.size} rows",
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                        if (table.rows.size > 8) {
+                            TextButton(
+                                onClick = { showAllRows = !showAllRows },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = if (showAllRows) "Show fewer rows" else "Show all ${table.rows.size} rows",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -392,7 +474,7 @@ fun ReportCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (isSavedLibraryMode && onRefresh != null) {
+                if ((isSavedLibraryMode || isDashboardMode) && onRefresh != null) {
                     OutlinedButton(
                         onClick = onRefresh,
                         enabled = !isRefreshing,
@@ -406,7 +488,7 @@ fun ReportCard(
                         Spacer(Modifier.width(5.dp))
                         Text("Refresh", style = MaterialTheme.typography.labelMedium)
                     }
-                } else if (onSave != null) {
+                } else if (!isSavedLibraryMode && !isDashboardMode && onSave != null) {
                     OutlinedButton(
                         onClick = onSave,
                         enabled = !isSaved,
@@ -422,6 +504,29 @@ fun ReportCard(
                             text = if (isSaved) "Saved" else "Save",
                             style = MaterialTheme.typography.labelMedium
                         )
+                    }
+                }
+
+                if (isSavedLibraryMode && onTogglePin != null) {
+                    OutlinedButton(
+                        onClick = onTogglePin,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isPinnedToDashboard) "Pinned" else "Pin to Dashboard",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                } else if (isDashboardMode && onTogglePin != null) {
+                    OutlinedButton(
+                        onClick = onTogglePin,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Unpin", style = MaterialTheme.typography.labelMedium)
                     }
                 }
 

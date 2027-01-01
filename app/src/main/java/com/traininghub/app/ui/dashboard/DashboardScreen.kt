@@ -81,6 +81,9 @@ import com.traininghub.app.data.ble.HrRecordingState
 import com.traininghub.app.data.local.BodyMeasurementEntity
 import com.traininghub.app.data.local.ExerciseTemplateEntity
 import com.traininghub.app.data.local.RoutineEntity
+import com.traininghub.app.data.local.SavedReportEntity
+import com.traininghub.app.data.remote.NetworkModule
+import com.traininghub.app.data.reporting.ReportSpec
 import com.traininghub.app.domain.analytics.TrainingAnalyticsEngine
 import com.traininghub.app.domain.model.DashboardData
 import com.traininghub.app.domain.model.DashboardLayoutPreferences
@@ -106,6 +109,7 @@ import com.traininghub.app.ui.components.StackedBarEntry
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.components.WorkoutHrZonesSection
 import com.traininghub.app.ui.components.sourceBadgeLabel
+import com.traininghub.app.ui.reports.ReportCard
 import com.traininghub.app.ui.theme.ChartPalette
 import kotlin.math.roundToInt
 
@@ -117,6 +121,8 @@ fun DashboardScreen(
     exercisePrSummaries: Map<String, ExercisePrSummary> = emptyMap(),
     bodyMeasurements: List<BodyMeasurementEntity> = emptyList(),
     routines: List<RoutineEntity> = emptyList(),
+    savedReports: List<SavedReportEntity> = emptyList(),
+    refreshingReportId: String? = null,
     isWorkoutActive: Boolean = false,
     isSyncing: Boolean,
     lastSyncEpochMs: Long,
@@ -156,7 +162,12 @@ fun DashboardScreen(
     onResetDashboardDefaults: () -> Unit = {},
     onOpenAllWorkouts: () -> Unit = {},
     onOpenAllRides: () -> Unit = {},
-    onOpenSavedReports: () -> Unit = {}
+    onOpenSavedReports: () -> Unit = {},
+    onTogglePinReport: (String) -> Unit = {},
+    onMovePinnedReport: (String, Int) -> Unit = { _, _ -> },
+    onRefreshSavedReport: (String) -> Unit = {},
+    onShareReportGraphic: (ReportSpec) -> Unit = {},
+    onCopyReportSummary: (ReportSpec) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showBodyweightDialog by remember { mutableStateOf(false) }
@@ -367,6 +378,83 @@ fun DashboardScreen(
                                 isCollapsed = isCollapsed,
                                 onToggleCollapse = { onToggleDashboardSectionCollapsed(section) }
                             )
+                        }
+                    }
+
+                    DashboardSectionId.PINNED_REPORTS -> {
+                        val reportsById = savedReports.associateBy { it.id }
+                        val pinnedEntities = dashboardPreferences.pinnedReportIds.mapNotNull { reportsById[it] }
+                        if (pinnedEntities.isNotEmpty()) {
+                            if (isCollapsed) {
+                                item(key = "section_${section.key}") {
+                                    CollapsedDashboardSectionCard(
+                                        title = "Pinned Reports",
+                                        summary = "${pinnedEntities.size} pinned · offline auto-refresh",
+                                        onExpand = { onToggleDashboardSectionCollapsed(section) }
+                                    )
+                                }
+                            } else {
+                                item(key = "section_${section.key}_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Pinned Reports",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = onOpenSavedReports,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Saved Reports", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        IconButton(
+                                            onClick = { onToggleDashboardSectionCollapsed(section) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.ExpandLess,
+                                                contentDescription = "Collapse Pinned Reports"
+                                            )
+                                        }
+                                    }
+                                }
+                                pinnedEntities.forEachIndexed { idx, saved ->
+                                    item(key = "pinned_report_${saved.id}") {
+                                        val decoded = remember(saved.reportSpecJson, saved.title) {
+                                            runCatching {
+                                                NetworkModule.json.decodeFromString<ReportSpec>(saved.reportSpecJson)
+                                                    .copy(title = saved.title)
+                                            }.getOrNull()
+                                        }
+                                        if (decoded != null) {
+                                            ReportCard(
+                                                report = decoded,
+                                                lastRunAtMs = saved.lastRunAtMs,
+                                                isSaved = true,
+                                                isDashboardMode = true,
+                                                isPinnedToDashboard = true,
+                                                tableInitiallyCollapsed = true,
+                                                isRefreshing = refreshingReportId == saved.id,
+                                                onRefresh = { onRefreshSavedReport(saved.id) },
+                                                onTogglePin = { onTogglePinReport(saved.id) },
+                                                onMovePinnedUp = if (pinnedEntities.size > 1 && idx > 0) {
+                                                    { onMovePinnedReport(saved.id, -1) }
+                                                } else null,
+                                                onMovePinnedDown = if (pinnedEntities.size > 1 && idx < pinnedEntities.lastIndex) {
+                                                    { onMovePinnedReport(saved.id, +1) }
+                                                } else null,
+                                                onShareGraphic = { onShareReportGraphic(decoded) },
+                                                onCopySummary = { onCopyReportSummary(decoded) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
