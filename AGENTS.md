@@ -2,7 +2,7 @@
 
 ## Project Overview
 - **App:** Standalone, local-first native Android strength & conditioning app (`com.traininghub.app`) built with **Kotlin, Jetpack Compose, Material 3, and Room SQLite** (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`).
-- **Core Features:** Native Strength Workout Runner (rest timer, unilateral L/R tracking, deduplicated PRs, per-exercise volume, crash-proof checkpointing, HR + Exercise Timeline Overlay), Local Exercise Library (155 curated exercises incl. optional 40-exercise Tonal pack, custom exercises, rename/merge, smart volume math), Local Routines/Folders & Starter Packs, Hands-Free Voice Logging (3 trigger modes + offline parser + optional Gemini fallback + Coach voice dictation), Customizable Dashboard & Full History screens, and Encrypted Portable Backup & Restore (Google Drive SAF / Quick Share).
+- **Core Features:** Native Strength Workout Runner (rest timer, unilateral L/R tracking, deduplicated PRs, per-exercise volume, crash-proof checkpointing, HR + Exercise Timeline Overlay), Local Exercise Library (155 curated exercises incl. optional 40-exercise Tonal pack, custom exercises, rename/merge, smart volume math), Local Routines/Folders & Starter Packs, Hands-Free Voice Logging (3 trigger modes + offline parser + optional Gemini fallback + Coach voice dictation), Natural-Language AI Reports (offline-refreshable Saved Reports, Dashboard Pinned Reports, and 1080px PNG report sharing), Customizable Dashboard & Full History screens, and Encrypted Portable Backup & Restore (Google Drive SAF / Quick Share).
 - **Hardware & Ecosystem Integrations:** Direct Garmin/BLE Heart Rate Strap (`0x180D` + `0x180F`), direct REP Strive Air Bike BLE FTMS (`0x1826`), bidirectional Google Health / Android Health Connect (including historical HR fallback), in-app Gemini AI Coach, and Multi-LLM Share & Import Bridge (Claude, ChatGPT, Gemini consumer apps).
 - **Optional Migration / Import Paths:** Hevy CSV import (Free & Pro), one-time selective Hevy Pro API import (auto-disconnect recommended), and optional Strava Personal API legacy ride import. No external fitness API is required to use the app.
 - **Local-First Security:** All optional API keys, OAuth tokens, and user preferences are encrypted on-device in `SecureCredentialStore` (`AES-256-GCM`). No external backend server or telemetry.
@@ -31,13 +31,13 @@ Always follow this workflow when implementing a GitHub issue or feature:
    - Watch `.github/workflows/release.yml` finish and verify that `TrainingHub-v<versionName>-release.apk` is attached to the GitHub Release.
 
 ## Database & User Data Guardrails
-- `TrainingHubDatabase` is currently at **version 6** (`MIGRATION_1_2` through `MIGRATION_5_6`).
+- `TrainingHubDatabase` is currently at **version 7** (`MIGRATION_1_2` through `MIGRATION_6_7`).
 - Any schema change **must**:
   1. Increment the Room DB version in `TrainingHubDatabase.kt` and update `CURRENT_DB_SCHEMA_VERSION` in `BackupModels.kt`.
   2. Provide a **lossless** `Migration(old, new)` (never use destructive fallback migrations for shipped schema changes).
   3. Verify exact SQL (`CREATE TABLE` / `CREATE INDEX` / `ALTER TABLE`) against KSP-generated `TrainingHubDatabase_Impl.java`.
   4. Add or extend migration verification tests in `app/src/test/java/com/traininghub/app/DatabaseMigrationTest.kt`.
-- Cloud sync resets / cache clears must **never** delete locally recorded user data (`source = 'LOCAL'` rows in `workouts`, `workout_sets`, `routines`, `routine_folders`, `exercise_templates`, `body_measurements`, plus `hr_sessions`, `local_rides`, `hc_exports`) or `SecureCredentialStore` keys/settings.
+- Cloud sync resets / cache clears must **never** delete locally recorded user data (`source = 'LOCAL'` rows in `workouts`, `workout_sets`, `routines`, `routine_folders`, `exercise_templates`, `body_measurements`, plus `hr_sessions`, `local_rides`, `hc_exports`, `saved_reports`) or `SecureCredentialStore` keys/settings.
 
 ## Hardware & Domain Notes (Do Not Regress)
 - **REP Strive Air Bike (`REP-ABIKE-5500-00001` in test fixtures, FTMS `0x1826`):**
