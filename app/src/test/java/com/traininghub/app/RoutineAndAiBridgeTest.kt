@@ -24,6 +24,7 @@ import com.traininghub.app.domain.model.WorkoutExerciseDetail
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.domain.model.WorkoutSetDetail
 import com.traininghub.app.domain.model.toExerciseDrafts
+import com.traininghub.app.domain.model.toHevyPayload
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -428,5 +429,105 @@ class RoutineAndAiBridgeTest {
         assertFalse(roundTripped[1].useRepRanges)
         assertNull(roundTripped[1].sets[0].weightLb)
         assertEquals(10, roundTripped[1].sets[0].reps)
+    }
+
+    @Test
+    fun `parseRoutineImportText handles is_recovery flag and infers recovery from set types`() {
+        val explicitFlagJson = """
+            {
+              "title": "Deload Push",
+              "is_recovery": true,
+              "exercises": [
+                {
+                  "exercise_template_id": "tpl_db_incline",
+                  "title": "Incline Bench Press",
+                  "sets": [
+                    { "type": "warmup", "weight_lb": 25, "reps": 10 },
+                    { "type": "normal", "weight_lb": 35, "reps": 10 }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val explicitParsed = AiCoachBridge.parseRoutineImportText(explicitFlagJson, sampleTemplates, sampleFolders).getOrThrow()
+        assertTrue(explicitParsed.draft.isRecovery)
+        assertEquals("warmup", explicitParsed.draft.exercises[0].sets[0].type)
+        assertEquals("recovery", explicitParsed.draft.exercises[0].sets[1].type)
+
+        val inferredJson = """
+            {
+              "title": "Technique Day",
+              "exercises": [
+                {
+                  "exercise_template_id": "tpl_trap_dl",
+                  "title": "Trap Bar Deadlift",
+                  "sets": [
+                    { "type": "warmup", "weight_lb": 135, "reps": 5 },
+                    { "type": "recovery", "weight_lb": 185, "reps": 5 }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val inferredParsed = AiCoachBridge.parseRoutineImportText(inferredJson, sampleTemplates, sampleFolders).getOrThrow()
+        assertTrue(inferredParsed.draft.isRecovery)
+        assertEquals("warmup", inferredParsed.draft.exercises[0].sets[0].type)
+        assertEquals("recovery", inferredParsed.draft.exercises[0].sets[1].type)
+
+        val hevyPayload = inferredParsed.draft.toHevyPayload()
+        assertEquals("warmup", hevyPayload.exercises[0].sets[0].type)
+        assertEquals("normal", hevyPayload.exercises[0].sets[1].type)
+    }
+
+    @Test
+    fun `buildCoachContextPrompt includes recovery tags, cadence summary, and is_recovery schema`() {
+        val nowMs = 1_766_900_000_000L
+        val recoveryWorkout = WorkoutLogRow(
+            workoutId = "wk_rec_1",
+            title = "Active Deload",
+            startIso = "2026-12-27T10:00:00Z",
+            startEpochMs = nowMs - 2 * 86_400_000L,
+            minutes = 35,
+            workingSets = 6,
+            volumeLb = 4_200L,
+            topSetsSummary = "Squat 135×8",
+            avgHr = null,
+            maxHr = null,
+            exercises = listOf(
+                WorkoutExerciseDetail(
+                    title = "Squat (Barbell)",
+                    notes = null,
+                    sets = listOf(
+                        WorkoutSetDetail(
+                            setType = "recovery",
+                            weightLb = 135.0,
+                            reps = 8,
+                            rpe = 5.0,
+                            durationSeconds = null
+                        )
+                    )
+                )
+            ),
+            isRecovery = true
+        )
+        val dashboard = DashboardData(
+            recentWorkouts = listOf(recoveryWorkout),
+            allWorkouts = listOf(recoveryWorkout)
+        )
+        val prompt = AiCoachBridge.buildCoachContextPrompt(
+            mode = AiCoachPromptMode.NEW_ROUTINE,
+            dashboard = dashboard,
+            templates = sampleTemplates,
+            prSummaries = emptyMap(),
+            folders = sampleFolders,
+            routines = emptyList(),
+            athleteNotes = "",
+            maxHrBpm = 185,
+            zoneId = ZoneOffset.UTC
+        )
+        assertTrue("Expected [RECOVERY] workout tag in prompt", prompt.contains("[RECOVERY]"))
+        assertTrue("Expected R: set prefix in prompt", prompt.contains("R:"))
+        assertTrue("Expected Recovery cadence summary", prompt.contains("Recovery"))
+        assertTrue("Expected is_recovery in JSON template", prompt.contains("\"is_recovery\""))
     }
 }

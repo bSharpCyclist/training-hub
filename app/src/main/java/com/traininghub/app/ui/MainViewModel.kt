@@ -39,6 +39,7 @@ import com.traininghub.app.data.local.RoutineFolderEntity
 import com.traininghub.app.data.local.SavedReportEntity
 import com.traininghub.app.data.local.SecureCredentialStore
 import com.traininghub.app.data.local.TrainingDao
+import com.traininghub.app.data.local.WorkoutEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.data.remote.strava.StravaAuthManager
 import com.traininghub.app.data.reporting.ReportSpec
@@ -185,14 +186,19 @@ class MainViewModel(
         HealthConnectInputs(daily, exercises, exports)
     }
 
+    private val workoutSetsFlow = combine(
+        dao.observeWorkouts(),
+        dao.observeAllSets()
+    ) { workouts, sets -> workouts to sets }
+
     private val baseTrainingFlow = combine(
-        dao.observeAllSets(),
+        workoutSetsFlow,
         dao.observeBodyMeasurements(),
         dao.observeStravaRides(),
         dao.observeStravaRideStreams(),
         dao.observeStravaLiftHr()
-    ) { sets, bw, rides, streams, liftHr ->
-        BaseTrainingInputs(sets, bw, rides, streams, liftHr)
+    ) { (workouts, sets), bw, rides, streams, liftHr ->
+        BaseTrainingInputs(workouts, sets, bw, rides, streams, liftHr)
     }
 
     private val mainLiftConfigFlow = combine(
@@ -221,7 +227,8 @@ class MainViewModel(
             hcExports = hc.exports,
             localRides = localRides,
             exerciseTemplates = templates,
-            trackedMainLifts = trackedLifts
+            trackedMainLifts = trackedLifts,
+            workouts = base.workouts
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DashboardData())
 
@@ -243,13 +250,15 @@ class MainViewModel(
 
     val exercisePrSummaries: StateFlow<Map<String, ExercisePrSummary>> = combine(
         dao.observeExerciseTemplates(),
-        dao.observeAllSets(),
+        workoutSetsFlow,
         bodyMeasurements
-    ) { templates, sets, bw ->
+    ) { templates, (workouts, sets), bw ->
+        val recoveryIds = workouts.asSequence().filter { it.isRecovery }.map { it.id }.toSet()
         TrainingAnalyticsEngine.computeAllExercisePrSummaries(
             templates = templates,
             allSets = sets,
-            sortedBodyweights = bw
+            sortedBodyweights = bw,
+            recoveryWorkoutIds = recoveryIds
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
@@ -270,14 +279,16 @@ class MainViewModel(
     val activeExerciseDetail: StateFlow<ExerciseDetailData?> = combine(
         _selectedExerciseId,
         dao.observeExerciseTemplates(),
-        dao.observeAllSets(),
+        workoutSetsFlow,
         bodyMeasurements
-    ) { selectedId, templates, sets, bw ->
+    ) { selectedId, templates, (workouts, sets), bw ->
         val tpl = selectedId?.let { id -> templates.find { it.id == id } } ?: return@combine null
+        val recoveryIds = workouts.asSequence().filter { it.isRecovery }.map { it.id }.toSet()
         TrainingAnalyticsEngine.computeExerciseDetail(
             template = tpl,
             allSets = sets,
-            sortedBodyweights = bw
+            sortedBodyweights = bw,
+            recoveryWorkoutIds = recoveryIds
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -370,6 +381,7 @@ class MainViewModel(
                         null
                     } else {
                         "${d.allWorkouts.size}|${d.allWorkouts.sumOf { it.volumeLb }}|" +
+                            "${d.allWorkouts.count { it.isRecovery }}|" +
                             "${d.rideRows.size}|${d.healthConnect.latestSleepDate}|" +
                             "${d.healthConnect.latestSleepMin}|${d.latestBodyweightDate}|${d.latestBodyweightLb}"
                     }
@@ -617,8 +629,9 @@ class MainViewModel(
             " Heart rate: Avg $avg / Max ${workout.maxHr ?: "—"} bpm."
         }.orEmpty()
 
+        val recoveryLabel = if (workout.isRecovery) " (Recovery workout)" else ""
         _coachPrefill.value =
-            "Provide feedback on my ${Formatters.dayWithDow(workout.startEpochMs)} \"${workout.title}\" workout " +
+            "Provide feedback on my ${Formatters.dayWithDow(workout.startEpochMs)} \"${workout.title}\" workout$recoveryLabel " +
                 "(${workout.minutes} min, ${workout.workingSets} working sets, ${workout.volumeLb} lb volume).$hrContext " +
                 "What went well, how did my recovery/intensity look, and what weights/reps would you change next time?"
     }
@@ -2398,6 +2411,7 @@ class MainViewModel(
     }
 
     private data class BaseTrainingInputs(
+        val workouts: List<WorkoutEntity>,
         val sets: List<com.traininghub.app.data.local.WorkoutSetEntity>,
         val bodyweights: List<com.traininghub.app.data.local.BodyMeasurementEntity>,
         val rides: List<com.traininghub.app.data.local.StravaRideEntity>,

@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -87,15 +88,20 @@ object AiCoachBridge {
 
             if (targetRoutine != null) {
                 val fName = targetRoutine.folderId?.let { folderMap[it]?.title } ?: "My Routines"
+                val typeTag = if (targetRoutine.isRecovery) " | Type: Recovery / Deload" else ""
                 appendLine("## Target Routine to Update")
-                appendLine("- Routine ID: `${targetRoutine.id}` | Title: **${targetRoutine.title}** | Folder: $fName")
+                appendLine("- Routine ID: `${targetRoutine.id}` | Title: **${targetRoutine.title}** | Folder: $fName$typeTag")
                 targetRoutine.notes?.takeIf { it.isNotBlank() }?.let { appendLine("- Notes: $it") }
                 val exDtos = runCatching {
                     json.decodeFromString<List<HevyRoutineExerciseDto>>(targetRoutine.exercisesJson)
                 }.getOrDefault(emptyList())
                 exDtos.forEachIndexed { idx, ex ->
                     val setSummary = ex.sets.joinToString(", ") { s ->
-                        val pfx = if (s.type.equals("warmup", true)) "W:" else ""
+                        val pfx = when {
+                            s.type.equals("warmup", true) -> "W:"
+                            s.type.equals("recovery", true) -> "R:"
+                            else -> ""
+                        }
                         val w = s.weightKg?.takeIf { it > 0.0 }
                             ?.let { "${(it * TrainingConfig.LB_PER_KG).roundToInt()}lb" } ?: "BW"
                         val r = when {
@@ -155,6 +161,12 @@ object AiCoachBridge {
                 appendLine()
             }
 
+            val cadenceSummary = buildRecoveryCadenceSummary(dashboard, zoneId)
+            if (cadenceSummary.isNotBlank()) {
+                appendLine(cadenceSummary)
+                appendLine()
+            }
+
             if (dashboard.mainLiftSummaries.isNotEmpty()) {
                 appendLine("## Main Lift Progress (e1RM)")
                 dashboard.mainLiftSummaries.forEach { m ->
@@ -193,10 +205,15 @@ object AiCoachBridge {
                         w.avgHr != null -> ", HR ${w.avgHr}/${w.maxHr ?: "-"} bpm"
                         else -> ""
                     }
-                    appendLine("### $dStr — ${w.title} (${w.minutes}m, ${w.workingSets} sets, ${w.volumeLb} lb vol$hrStr)")
+                    val recTag = if (w.isRecovery) " [RECOVERY]" else ""
+                    appendLine("### $dStr — ${w.title}$recTag (${w.minutes}m, ${w.workingSets} sets, ${w.volumeLb} lb vol$hrStr)")
                     w.exercises.forEach { ex ->
                         val setStr = ex.sets.joinToString(", ") { s ->
-                            val pfx = if (s.setType == "warmup") "W:" else ""
+                            val pfx = when {
+                                s.setType.equals("warmup", true) -> "W:"
+                                s.setType.equals("recovery", true) -> "R:"
+                                else -> ""
+                            }
                             val wLb = s.weightLb?.let { "${formatLb(it)}lb" } ?: "BW"
                             val rStr = when {
                                 s.reps != null -> "×${s.reps}"
@@ -232,7 +249,8 @@ object AiCoachBridge {
                 appendLine("## Existing Routines")
                 routines.take(16).forEach { r ->
                     val fName = r.folderId?.let { folderMap[it]?.title } ?: "My Routines"
-                    appendLine("- id=`${r.id}` | folder=$fName | ${r.title}")
+                    val recTag = if (r.isRecovery) " | [RECOVERY]" else ""
+                    appendLine("- id=`${r.id}` | folder=$fName | ${r.title}$recTag")
                 }
                 appendLine()
             }
@@ -261,6 +279,7 @@ object AiCoachBridge {
             appendLine("  \"existing_routine_id\": null,")
             appendLine("  \"title\": \"Routine Title\",")
             appendLine("  \"folder_name\": \"Saturday\",")
+            appendLine("  \"is_recovery\": false,")
             appendLine("  \"notes\": \"Overall session cues\",")
             appendLine("  \"rationale\": \"Why these exercises, weights, and rep ranges were chosen\",")
             appendLine("  \"exercises\": [")
@@ -281,8 +300,56 @@ object AiCoachBridge {
             appendLine("  ]")
             appendLine("}")
             appendLine("```")
+            appendLine("Set types supported: `warmup`, `normal`, `failure`, `dropset`, `recovery`. For Recovery / deload routines, set `\"is_recovery\": true` and use `\"type\": \"recovery\"` on sets so Training Hub counts volume while excluding them from e1RM & PRs.")
             appendLine("For `mode: \"update\"`, include `\"existing_routine_id\"` from the Existing Routines list above. Omit `weight_lb` (or set null) for unweighted bodyweight sets.")
         }
+    }
+
+    /**
+     * Builds a compact summary of recent Recovery/deload workout cadence plus 6-week volume,
+     * session counts, and average logged RPE for AI Coach context.
+     */
+    fun buildRecoveryCadenceSummary(
+        dashboard: DashboardData,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val workouts = dashboard.allWorkouts
+        val recentWeeks = dashboard.weeklyStats.takeLast(6)
+        if (workouts.isEmpty() && recentWeeks.isEmpty()) return ""
+
+        val since90dMs = nowEpochMs - 90L * 86_400_000L
+        val recoveryWorkouts = workouts.filter { it.isRecovery }.sortedByDescending { it.startEpochMs }
+        val recovery90dCount = recoveryWorkouts.count { it.startEpochMs >= since90dMs }
+        val latestRecovery = recoveryWorkouts.firstOrNull()
+
+        val workoutsByWeek = workouts.groupBy { w ->
+            Instant.ofEpochMilli(w.startEpochMs).atZone(zoneId).toLocalDate()
+                .with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+                .toString()
+        }
+
+        return buildString {
+            appendLine("## Weekly Load, RPE & Recovery Workout History")
+            if (latestRecovery != null) {
+                val recDate = Instant.ofEpochMilli(latestRecovery.startEpochMs).atZone(zoneId).toLocalDate()
+                val daysSince = ((nowEpochMs - latestRecovery.startEpochMs) / 86_400_000L).coerceAtLeast(0L)
+                appendLine("- Recovery/deload workouts (last 90d): $recovery90dCount | Most recent: $recDate — ${latestRecovery.title} (${daysSince}d ago)")
+            } else {
+                appendLine("- Recovery/deload workouts (last 90d): 0 | Most recent: None logged yet")
+            }
+            if (recentWeeks.isNotEmpty()) {
+                appendLine("- Last ${recentWeeks.size} weeks (Mon-start; recovery workouts count in volume & sessions):")
+                recentWeeks.forEach { w ->
+                    val weekWorkouts = workoutsByWeek[w.weekStartIso].orEmpty()
+                    val recCount = weekWorkouts.count { it.isRecovery }
+                    val recNote = if (recCount > 0) " ($recCount recovery)" else ""
+                    val rpeVals = weekWorkouts.flatMap { wk -> wk.exercises.flatMap { ex -> ex.sets.mapNotNull { it.rpe } } }
+                    val rpeNote = if (rpeVals.isNotEmpty()) ", avg RPE ${"%.1f".format(rpeVals.average())}" else ""
+                    appendLine("  - ${w.weekStartIso}: ${w.liftingSessions} lifts$recNote, ${w.rides} rides, ${w.workingSets} sets, ${w.volumeLb} lb vol$rpeNote")
+                }
+            }
+        }.trimEnd()
     }
 
     /**
@@ -343,6 +410,7 @@ object AiCoachBridge {
         }
         val notes = args.str("notes").orEmpty()
         val rationale = args.str("rationale").orEmpty()
+        val rawIsRecovery = args.boolVal("is_recovery") ?: args.boolVal("isRecovery") ?: false
 
         val rawExercises = (args["exercises"] as? JsonArray)?.mapNotNull { el ->
             runCatching { el.jsonObject }.getOrNull()
@@ -376,9 +444,10 @@ object AiCoachBridge {
             }.orEmpty()
 
             val sets = rawSets.map { sObj ->
-                val sType = (sObj.str("type") ?: "normal").lowercase()
-                    .takeIf { it in setOf("warmup", "normal", "failure", "dropset") }
+                val parsedType = (sObj.str("type") ?: "normal").lowercase()
+                    .takeIf { it in setOf("warmup", "normal", "failure", "dropset", "recovery") }
                     ?: "normal"
+                val sType = if (rawIsRecovery && parsedType != "warmup") "recovery" else parsedType
                 val wLb = (sObj.doubleVal("weight_lb") ?: sObj.doubleVal("weightLb") ?: sObj.doubleVal("weight"))
                     ?.takeIf { it > 0.0 }
                 val dur = (sObj.intVal("duration_seconds") ?: sObj.intVal("durationSeconds"))
@@ -411,6 +480,7 @@ object AiCoachBridge {
                 it.repRangeStart != null && it.repRangeEnd != null && it.repRangeStart != it.repRangeEnd
             }
 
+            val defaultSetType = if (rawIsRecovery) "recovery" else "normal"
             RoutineExerciseDraft(
                 exerciseTemplateId = matchedTemplate?.id.orEmpty(),
                 title = matchedTemplate?.title ?: exTitle,
@@ -418,9 +488,13 @@ object AiCoachBridge {
                 notes = exNotes,
                 supersetId = supersetId,
                 useRepRanges = usesRange,
-                sets = sets.ifEmpty { listOf(RoutineSetDraft(type = "normal", reps = 8)) }
+                sets = sets.ifEmpty { listOf(RoutineSetDraft(type = defaultSetType, reps = 8)) }
             )
         }
+
+        val allNonWarmupSets = exercises.flatMap { it.sets }.filter { it.type != "warmup" }
+        val resolvedIsRecovery = rawIsRecovery ||
+            (allNonWarmupSets.isNotEmpty() && allNonWarmupSets.all { it.type == "recovery" })
 
         return RoutineDraft(
             existingRoutineId = existingId,
@@ -429,7 +503,8 @@ object AiCoachBridge {
             folderNameHint = folderHint,
             notes = notes,
             rationale = rationale,
-            exercises = exercises
+            exercises = exercises,
+            isRecovery = resolvedIsRecovery
         )
     }
 
@@ -634,4 +709,13 @@ object AiCoachBridge {
 
     private fun JsonObject.doubleVal(key: String): Double? =
         (this[key] as? JsonPrimitive)?.doubleOrNull
+
+    private fun JsonObject.boolVal(key: String): Boolean? {
+        val prim = this[key] as? JsonPrimitive ?: return null
+        return prim.booleanOrNull ?: when (prim.content.trim().lowercase()) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            else -> null
+        }
+    }
 }

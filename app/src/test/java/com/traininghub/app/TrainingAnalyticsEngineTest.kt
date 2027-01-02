@@ -256,4 +256,169 @@ class TrainingAnalyticsEngineTest {
         // Weight converted to kg accurately (175 lb ~= 79.3787 kg)
         assertEquals(79.3787, sets[1].weightKg!!, 0.01)
     }
+
+    @Test
+    fun `recovery workouts and recovery sets count in volume and frequency but are excluded from e1RM and PRs`() {
+        val benchTemplate = com.traininghub.app.data.local.ExerciseTemplateEntity(
+            id = "tpl_0",
+            title = "Bench Press (Barbell)",
+            type = "weight_reps",
+            primaryMuscleGroup = "chest",
+            equipment = "barbell",
+            isCustom = false,
+            loadBasis = "TOTAL_LOAD"
+        )
+        val tracked = listOf(
+            com.traininghub.app.domain.model.TrackedMainLift(
+                templateId = "tpl_0",
+                exerciseTitle = "Bench Press (Barbell)",
+                displayLabel = "Bench"
+            )
+        )
+        val normalSet = mkSet(
+            workoutId = "wk_norm",
+            title = "Heavy Push",
+            startIso = "2026-12-10T15:00:00Z",
+            endIso = "2026-12-10T16:00:00Z",
+            exIdx = 0,
+            exTitle = "Bench Press (Barbell)",
+            setIdx = 0,
+            setType = "normal",
+            kg = 225.0 * TrainingConfig.KG_PER_LB,
+            reps = 5
+        )
+        val standaloneRecSet = mkSet(
+            workoutId = "wk_norm",
+            title = "Heavy Push",
+            startIso = "2026-12-10T15:00:00Z",
+            endIso = "2026-12-10T16:00:00Z",
+            exIdx = 0,
+            exTitle = "Bench Press (Barbell)",
+            setIdx = 1,
+            setType = "recovery",
+            kg = 135.0 * TrainingConfig.KG_PER_LB,
+            reps = 10
+        )
+        val recoveryWorkoutSet = mkSet(
+            workoutId = "wk_rec",
+            title = "Deload Bench",
+            startIso = "2026-12-15T15:00:00Z",
+            endIso = "2026-12-15T15:40:00Z",
+            exIdx = 0,
+            exTitle = "Bench Press (Barbell)",
+            setIdx = 0,
+            setType = "normal", // flagged at workout level
+            kg = 115.0 * TrainingConfig.KG_PER_LB,
+            reps = 8
+        )
+        val recoveryWorkout = com.traininghub.app.data.local.WorkoutEntity(
+            id = "wk_rec",
+            title = "Deload Bench",
+            description = null,
+            startTimeIso = "2026-12-15T15:00:00Z",
+            endTimeIso = "2026-12-15T15:40:00Z",
+            startEpochMs = Instant.parse("2026-12-15T15:00:00Z").toEpochMilli(),
+            endEpochMs = Instant.parse("2026-12-15T15:40:00Z").toEpochMilli(),
+            updatedAtIso = null,
+            source = "LOCAL",
+            isRecovery = true
+        )
+        val allSets = listOf(normalSet, standaloneRecSet, recoveryWorkoutSet)
+        val recoveryIds = setOf("wk_rec")
+
+        // Volume counts all three sets
+        val expectedNormVol = 225.0 * 5.0
+        val expectedStandaloneVol = 135.0 * 10.0
+        val expectedRecWorkoutVol = 115.0 * 8.0
+        assertEquals(expectedStandaloneVol, TrainingAnalyticsEngine.computeSetVolumeLb(standaloneRecSet, emptyList(), ZoneOffset.UTC), 1.0)
+        assertEquals(expectedRecWorkoutVol, TrainingAnalyticsEngine.computeSetVolumeLb(recoveryWorkoutSet, emptyList(), ZoneOffset.UTC), 1.0)
+
+        // e1RM returns null for standalone recovery set and recovery workout set
+        assertNotNull(TrainingAnalyticsEngine.computeSetE1rmLb(normalSet, emptyList(), ZoneOffset.UTC))
+        assertNull(TrainingAnalyticsEngine.computeSetE1rmLb(standaloneRecSet, emptyList(), ZoneOffset.UTC))
+        assertNull(TrainingAnalyticsEngine.computeSetE1rmLb(recoveryWorkoutSet, emptyList(), ZoneOffset.UTC, isRecoveryWorkout = true))
+
+        // Weekly stats, KPIs, and WorkoutLog include recovery sessions & volume
+        val nowMs = Instant.parse("2026-12-16T15:00:00Z").toEpochMilli()
+        val kpis = TrainingAnalyticsEngine.computeKpis(allSets, emptyList(), emptyList(), nowMs)
+        assertEquals(2, kpis.workouts28d)
+        assertEquals(0.8, kpis.workingSetsPerWeek, 0.01)
+
+        val weekly = TrainingAnalyticsEngine.computeWeeklyStats(allSets, emptyList(), emptyList(), nowMs, ZoneOffset.UTC)
+        assertEquals(2, weekly.sumOf { it.liftingSessions })
+        assertEquals(3, weekly.sumOf { it.workingSets })
+        assertTrue(weekly.sumOf { it.volumeLb } >= (expectedNormVol + expectedStandaloneVol + expectedRecWorkoutVol - 5.0).toLong())
+
+        val workoutLog = TrainingAnalyticsEngine.computeWorkoutLog(
+            sets = allSets,
+            sortedBodyweights = emptyList(),
+            liftHr = emptyList(),
+            zoneId = ZoneOffset.UTC,
+            workouts = listOf(recoveryWorkout)
+        )
+        val recRow = workoutLog.first { it.workoutId == "wk_rec" }
+        assertTrue(recRow.isRecovery)
+        assertEquals(expectedRecWorkoutVol.toLong(), recRow.volumeLb)
+
+        // Main Lift Progress excludes recovery workout so Latest does not falsely drop
+        val liftPoints = TrainingAnalyticsEngine.computeMainLifts(
+            sets = allSets,
+            sortedBodyweights = emptyList(),
+            trackedLifts = tracked,
+            exerciseTemplates = listOf(benchTemplate),
+            zoneId = ZoneOffset.UTC,
+            recoveryWorkoutIds = recoveryIds
+        )
+        assertEquals(1, liftPoints.size)
+        val summaries = TrainingAnalyticsEngine.computeMainLiftSummaries(liftPoints, listOf("Bench"))
+        assertEquals(1, summaries.single().sessions)
+        assertEquals(263, summaries.single().latestE1rmLb)
+
+        // ExerciseDetail keeps recovery session volume & isRecovery=true, omits from e1rmHistory
+        val detail = TrainingAnalyticsEngine.computeExerciseDetail(
+            template = benchTemplate,
+            allSets = allSets,
+            sortedBodyweights = emptyList(),
+            zoneId = ZoneOffset.UTC,
+            recoveryWorkoutIds = recoveryIds
+        )
+        assertEquals(1, detail.e1rmHistory.size)
+        val recSession = detail.sessions.first { it.workoutId == "wk_rec" }
+        assertTrue(recSession.isRecovery)
+        assertNull(recSession.bestE1rmLb)
+        assertEquals(expectedRecWorkoutVol.toLong(), recSession.totalVolumeLb)
+
+        // PR summary tracks totalSessions for library usage, excludes recovery from PRs/working sets
+        val prSummary = TrainingAnalyticsEngine.computeExercisePrSummary(
+            template = benchTemplate,
+            allSets = allSets,
+            sortedBodyweights = emptyList(),
+            zoneId = ZoneOffset.UTC,
+            recoveryWorkoutIds = recoveryIds
+        )
+        assertEquals(2, prSummary.totalSessions)
+        assertEquals(1, prSummary.totalWorkingSets)
+        assertEquals(263, prSummary.bestE1rmLb)
+
+        // detectNewPrsForSet returns empty set for recovery set and recovery workout
+        assertTrue(
+            TrainingAnalyticsEngine.detectNewPrsForSet(
+                previousPrs = prSummary,
+                candidateSet = standaloneRecSet.copy(weightKg = 315.0 * TrainingConfig.KG_PER_LB, reps = 10),
+                currentSessionVolumeLb = 10_000L,
+                sortedBodyweights = emptyList(),
+                zoneId = ZoneOffset.UTC
+            ).isEmpty()
+        )
+        assertTrue(
+            TrainingAnalyticsEngine.detectNewPrsForSet(
+                previousPrs = prSummary,
+                candidateSet = normalSet.copy(weightKg = 315.0 * TrainingConfig.KG_PER_LB, reps = 10),
+                currentSessionVolumeLb = 10_000L,
+                sortedBodyweights = emptyList(),
+                zoneId = ZoneOffset.UTC,
+                isRecoveryWorkout = true
+            ).isEmpty()
+        )
+    }
 }

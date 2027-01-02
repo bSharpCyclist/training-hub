@@ -315,7 +315,8 @@ data class ExerciseHistorySession(
     val notes: String?,
     val totalVolumeLb: Long,
     val bestE1rmLb: Int?,
-    val sets: List<ExerciseHistorySetItem>
+    val sets: List<ExerciseHistorySetItem>,
+    val isRecovery: Boolean = false
 )
 
 data class ExerciseE1rmPoint(

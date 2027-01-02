@@ -104,6 +104,7 @@ import com.traininghub.app.ui.components.InteractiveLineChart
 import com.traininghub.app.ui.components.InteractiveStackedBarChart
 import com.traininghub.app.ui.components.LineChartPoint
 import com.traininghub.app.ui.components.LineChartSeries
+import com.traininghub.app.ui.components.RecoveryBadge
 import com.traininghub.app.ui.components.SourceBadge
 import com.traininghub.app.ui.components.StackedBarEntry
 import com.traininghub.app.ui.components.TrainingHubTopBar
@@ -1131,7 +1132,7 @@ private fun MainLiftProgressSection(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Estimated 1RM (Epley; singles = actual weight; working sets ≤ 10 reps). Tap Edit to choose up to 6 lifts, or drag chart to inspect.",
+            text = "Estimated 1RM (Epley; singles = actual weight; working sets ≤ 10 reps; excludes warm-ups & recovery). Tap Edit to choose up to 6 lifts, or drag chart to inspect.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -2060,6 +2061,10 @@ fun WorkoutLogCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (workout.isRecovery) {
+                            Spacer(Modifier.width(6.dp))
+                            RecoveryBadge()
+                        }
                         if (sourceBadgeLabel(workout.source) != null) {
                             Spacer(Modifier.width(6.dp))
                             SourceBadge(source = workout.source)
@@ -2075,7 +2080,7 @@ fun WorkoutLogCard(
                         }
                     }
                     Text(
-                        text = "${Formatters.dayWithDow(workout.startEpochMs)} · ${workout.minutes} min · ${workout.workingSets} working sets",
+                        text = "${Formatters.dayWithDow(workout.startEpochMs)} · ${workout.minutes} min · ${workout.workingSets} ${if (workout.isRecovery) "recovery sets" else "working sets"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2154,7 +2159,8 @@ fun WorkoutLogCard(
                         }
                         val setsLine = ex.sets.joinToString("  ·  ") { s ->
                             val prefix = buildString {
-                                if (s.setType == "warmup") append("W ")
+                                if (s.setType.equals("warmup", ignoreCase = true)) append("W ")
+                                else if (s.setType.equals("recovery", ignoreCase = true)) append("R ")
                                 if (!s.side.isNullOrBlank()) append("${s.side} ")
                             }
                             val w = Formatters.weightLb(s.weightLb)

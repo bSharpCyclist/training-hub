@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocalRideEntity::class,
         SavedReportEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class TrainingHubDatabase : RoomDatabase() {
@@ -276,6 +276,16 @@ abstract class TrainingHubDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless migration from v7 to v8 adding Recovery / Deload flags on workouts and routines.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `workouts` ADD COLUMN `isRecovery` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `routines` ADD COLUMN `isRecovery` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): TrainingHubDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -288,7 +298,8 @@ abstract class TrainingHubDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                     MIGRATION_5_6,
-                    MIGRATION_6_7
+                    MIGRATION_6_7,
+                    MIGRATION_7_8
                 )
                 .fallbackToDestructiveMigration()
                 .build()

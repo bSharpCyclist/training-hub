@@ -293,7 +293,7 @@ object VoiceCommandParser {
             }
         }
 
-        // Extract optional set type (warmup, dropset, failure)
+        // Extract optional set type (warmup, dropset, failure, recovery)
         var setType: String? = null
         when {
             Regex("\\b(?:warm\\s*-?\\s*up)\\b").containsMatchIn(working) -> {
@@ -307,6 +307,10 @@ object VoiceCommandParser {
             Regex("\\b(?:to\\s+failure|failure\\s+set|failure)\\b").containsMatchIn(working) -> {
                 setType = "failure"
                 working = working.replace(Regex("\\b(?:to\\s+failure|failure\\s+set|failure)\\b"), " ").trim()
+            }
+            Regex("\\b(?:recovery(?:\\s+set)?|deload(?:\\s+set)?)\\b").containsMatchIn(working) -> {
+                setType = "recovery"
+                working = working.replace(Regex("\\b(?:recovery(?:\\s+set)?|deload(?:\\s+set)?)\\b"), " ").trim()
             }
         }
 
@@ -777,7 +781,7 @@ object VoiceCommandParser {
             "for", "by", "x", "times", "pounds", "pound", "reps", "rep", "rpe",
             "set", "exercise", "done", "same", "weight", "left", "right", "each",
             "per", "hand", "arm", "side", "warm", "warmup", "drop", "dropset",
-            "failure", "seconds", "second", "minutes", "minute", "hold", "did",
+            "failure", "recovery", "deload", "seconds", "second", "minutes", "minute", "hold", "did",
             "with", "at", "on", "of", "the", "a", "an", "to", "my", "body", "bodyweight"
         )
         val uTokens = tokenize(utterance).filter { it !in stopWords && it.toDoubleOrNull() == null }

@@ -130,7 +130,9 @@ object HealthConnectMapper {
      * lifting volume, exercise sets, and Garmin BLE heart rate recovery stats.
      */
     fun formatWorkoutNotesForHealthConnect(workout: WorkoutLogRow): String = buildString {
-        appendLine("Training Hub · ${workout.minutes} min · ${workout.workingSets} working sets · ${Formatters.commaLong(workout.volumeLb)} lb volume")
+        val header = if (workout.isRecovery) "Training Hub (Recovery)" else "Training Hub"
+        val setsLabel = if (workout.isRecovery) "recovery sets" else "working sets"
+        appendLine("$header · ${workout.minutes} min · ${workout.workingSets} $setsLabel · ${Formatters.commaLong(workout.volumeLb)} lb volume")
         workout.hrDetail?.let { d ->
             val floor = d.recoveryFloorBpm?.let { " · Floor $it" }.orEmpty()
             val drop = d.postPeakDrop1MinBpm?.let { " · 1m drop -$it" }.orEmpty()
@@ -142,7 +144,11 @@ object HealthConnectMapper {
             appendLine()
             workout.exercises.forEach { ex ->
                 val setsStr = ex.sets.joinToString(", ") { s ->
-                    val prefix = if (s.setType == "warmup") "W " else ""
+                    val prefix = when {
+                        s.setType.equals("warmup", true) -> "W "
+                        s.setType.equals("recovery", true) -> "R "
+                        else -> ""
+                    }
                     val w = Formatters.weightLb(s.weightLb)
                     val rep = when {
                         s.reps != null -> "×${s.reps}"

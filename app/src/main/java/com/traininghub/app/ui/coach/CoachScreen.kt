@@ -82,6 +82,7 @@ import com.traininghub.app.data.reporting.ReportSpec
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.components.MarkdownText
+import com.traininghub.app.ui.components.RecoveryBadge
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.reports.ReportCard
 import com.traininghub.app.ui.theme.ChartPalette
@@ -319,6 +320,7 @@ fun CoachScreen(
                 "Monthly volume report" to "Generate a report showing my monthly lifting volume (lb) broken down by my top 4 most-logged exercises over the last 6 months.",
                 "Muscle group balance" to "Generate a report of my working sets by primary muscle group over the last 90 days.",
                 "Review latest workout" to "Provide feedback on my latest strength workout and suggest any adjustments for next time.",
+                "Should I deload?" to "Based on my recent weekly volume, days since my last recovery workout, RPEs, e1RM trends, and Health Connect sleep/RHR/HRV, should I take a recovery or deload workout soon? If so, propose a recovery routine.",
                 "Analyze last air-bike" to "Analyze my latest REP Strive Airbike ride and tell me how my sprint RPM, power, and HR look.",
                 "Build Saturday routine" to "Recommend and build a Saturday workout routine in my Saturday folder based on my recent workouts, PRs, and recovery. Include warm-ups and working weights in lb.",
                 "Build Wednesday routine" to "Recommend and build a Wednesday routine in my Wednesday folder consistent with my past Wednesday sessions, including warm-ups and suggested weights in lb."
@@ -830,6 +832,10 @@ private fun RoutineProposalCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
+                if (draft.isRecovery) {
+                    Spacer(Modifier.width(6.dp))
+                    RecoveryBadge()
+                }
             }
             Spacer(Modifier.height(4.dp))
             Text(draft.title, style = MaterialTheme.typography.titleMedium)
@@ -844,7 +850,11 @@ private fun RoutineProposalCard(
 
             draft.exercises.forEach { ex ->
                 val setsSummary = ex.sets.joinToString(", ") { s ->
-                    val prefix = if (s.type == "warmup") "W:" else ""
+                    val prefix = when (s.type.lowercase()) {
+                        "warmup" -> "W:"
+                        "recovery" -> "R:"
+                        else -> ""
+                    }
                     val w = if ((s.weightLb ?: 0.0) > 0.0) "${s.weightLb!!.toInt()}" else "BW"
                     val rep = when {
                         s.repRangeStart != null && s.repRangeEnd != null && s.repRangeStart != s.repRangeEnd ->

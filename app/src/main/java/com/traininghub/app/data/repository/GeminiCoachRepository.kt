@@ -206,6 +206,7 @@ class GeminiCoachRepository(
         templates: List<ExerciseTemplateEntity>,
         folders: List<RoutineFolderEntity>
     ): String {
+        val workouts = dao.getAllWorkouts()
         val sets = dao.getAllSets()
         val bodyweights = dao.getAllBodyMeasurements()
         val rides = dao.getAllStravaRides()
@@ -228,7 +229,8 @@ class GeminiCoachRepository(
             maxHrBpm = maxHrBpm,
             hcDaily = hcDaily,
             hcExercises = hcExercises,
-            localRides = localRides
+            localRides = localRides,
+            workouts = workouts
         )
         val zone = ZoneId.systemDefault()
         val todayIso = LocalDate.now(zone).toString()
@@ -246,6 +248,13 @@ class GeminiCoachRepository(
             appendLine("Whenever the user asks you to suggest, create, build, adjust, or update a workout routine, ALWAYS call the `propose_routine` tool with exact exercises, warm-up and working sets, suggested weights in lb, rest times, optional superset groups, and notes. Also include a brief plain-text coaching note explaining your choices.")
             appendLine("Prefer exact `exercise_template_id` and `title` values from the athlete's Exercise Library below. When an exercise has equipment variants (e.g., Tonal Rope vs Gym Cable), match the exact equipment and Tonal attachment.")
             appendLine("If an exercise uses any rep range (e.g. 10-12 on a back-off set), set `rep_range_start` and `rep_range_end` on every set of that exercise (for fixed sets like 6 reps, use start=6, end=6).")
+            appendLine()
+            appendLine("## Recovery & Deload Coaching Rule")
+            appendLine("Workouts tagged `[RECOVERY]` and sets prefixed `R:` (`type = \"recovery\"`) are intentional recovery/deload work: they STILL count toward volume, working sets, minutes, and session frequency, but are EXCLUDED from e1RM progress and PRs.")
+            appendLine("When the athlete asks about fatigue, deload timing, or whether to take a recovery day/week, synthesize their weekly volume trend, days since last recovery workout, recent RPEs, e1RM trajectory, Health Connect sleep/RHR/HRV trends, and BLE heart-rate recovery metrics.")
+            appendLine("When proposing a recovery or deload routine via `propose_routine`, set `is_recovery: true` and use `type: \"recovery\"` on its working/recovery sets (preserving explicit `warmup` sets where appropriate).")
+            appendLine()
+            appendLine(AiCoachBridge.buildRecoveryCadenceSummary(dashboard, zone))
             appendLine()
             appendLine("## Athlete, Equipment & Weight Rules")
             appendLine(credentials.athleteNotes.ifBlank { TrainingConfig.DEFAULT_ATHLETE_NOTES })
@@ -342,10 +351,15 @@ class GeminiCoachRepository(
                         w.avgHr != null -> ", HR ${w.avgHr}/${w.maxHr ?: "-"} bpm (Strava)"
                         else -> ""
                     }
-                    appendLine("### $dStr — ${w.title} (${w.minutes}m, ${w.workingSets} working sets, ${w.volumeLb} lb vol$hrStr)")
+                    val recoveryTag = if (w.isRecovery) " [RECOVERY]" else ""
+                    appendLine("### $dStr — ${w.title}$recoveryTag (${w.minutes}m, ${w.workingSets} working sets, ${w.volumeLb} lb vol$hrStr)")
                     w.exercises.forEach { ex ->
                         val setStr = ex.sets.joinToString(", ") { s ->
-                            val prefix = if (s.setType == "warmup") "W:" else ""
+                            val prefix = when (s.setType.lowercase()) {
+                                "warmup" -> "W:"
+                                "recovery" -> "R:"
+                                else -> ""
+                            }
                             val wLb = s.weightLb?.let { "${it.roundToInt()}lb" } ?: "BW"
                             val rStr = when {
                                 s.reps != null -> "×${s.reps}"
@@ -400,7 +414,8 @@ class GeminiCoachRepository(
                 val folderMap = folders.associateBy { it.id }
                 routines.take(20).forEach { r ->
                     val fName = r.folderId?.let { folderMap[it]?.title } ?: "My Routines"
-                    appendLine("- id=${r.id} | folder=$fName | title=${r.title}")
+                    val recTag = if (r.isRecovery) " | [RECOVERY]" else ""
+                    appendLine("- id=${r.id} | folder=$fName | title=${r.title}$recTag")
                 }
                 appendLine()
             }
@@ -441,6 +456,10 @@ class GeminiCoachRepository(
                 put("folder_name", buildJsonObject {
                     put("type", "STRING")
                     put("description", "Target folder name, e.g. 'Saturday', 'Wednesday', 'Ab Workouts'.")
+                })
+                put("is_recovery", buildJsonObject {
+                    put("type", "BOOLEAN")
+                    put("description", "Set true for recovery or deload routines so working sets are tagged 'recovery' and excluded from e1RM/PRs while still counting in volume.")
                 })
                 put("notes", buildJsonObject {
                     put("type", "STRING")
@@ -490,7 +509,7 @@ class GeminiCoachRepository(
                                     put("properties", buildJsonObject {
                                         put("type", buildJsonObject {
                                             put("type", "STRING")
-                                            put("description", "One of: warmup, normal, failure, dropset")
+                                            put("description", "One of: warmup, normal, failure, dropset, recovery")
                                         })
                                         put("weight_lb", buildJsonObject {
                                             put("type", "NUMBER")

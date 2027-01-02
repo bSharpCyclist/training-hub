@@ -12,6 +12,7 @@ import com.traininghub.app.data.local.LocalRideEntity
 import com.traininghub.app.data.local.StravaLiftHrEntity
 import com.traininghub.app.data.local.StravaRideEntity
 import com.traininghub.app.data.local.StravaRideStreamEntity
+import com.traininghub.app.data.local.WorkoutEntity
 import com.traininghub.app.data.local.WorkoutSetEntity
 import com.traininghub.app.data.remote.NetworkModule
 import com.traininghub.app.domain.model.DashboardData
@@ -79,9 +80,11 @@ object TrainingAnalyticsEngine {
         exerciseTemplates: List<ExerciseTemplateEntity> = emptyList(),
         trackedMainLifts: List<TrackedMainLift> = DashboardLayoutPreferences.DEFAULT_TRACKED_MAIN_LIFTS,
         nowEpochMs: Long = System.currentTimeMillis(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        workouts: List<WorkoutEntity> = emptyList()
     ): DashboardData {
         val completedSets = sets.filter { it.isCompleted }
+        val recoveryWorkoutIds = workouts.asSequence().filter { it.isRecovery }.map { it.id }.toSet()
         val sortedBw = mergeBodyweights(bodyweights, hcDaily)
         val resolvedLifts = resolveTrackedMainLifts(trackedMainLifts, exerciseTemplates)
         val liftLabels = resolvedLifts.map { it.resolvedLabel }
@@ -90,7 +93,8 @@ object TrainingAnalyticsEngine {
             sortedBodyweights = sortedBw,
             trackedLifts = trackedMainLifts,
             exerciseTemplates = exerciseTemplates,
-            zoneId = zoneId
+            zoneId = zoneId,
+            recoveryWorkoutIds = recoveryWorkoutIds
         )
         val liftSummaries = computeMainLiftSummaries(liftPoints, liftLabels)
 
@@ -158,7 +162,8 @@ object TrainingAnalyticsEngine {
             zoneId = zoneId,
             hrSessions = hrSessions,
             maxHrBpm = maxHrBpm,
-            hcExercises = hcExercises
+            hcExercises = hcExercises,
+            workouts = workouts
         )
         val matchedSessionIds = allWorkouts.mapNotNull { it.hrDetail?.sessionId }.toSet()
         val unmatchedHr = hrSessions
@@ -304,7 +309,8 @@ object TrainingAnalyticsEngine {
         sortedBodyweights: List<BodyMeasurementEntity> = emptyList(),
         trackedLifts: List<TrackedMainLift> = DashboardLayoutPreferences.DEFAULT_TRACKED_MAIN_LIFTS,
         exerciseTemplates: List<ExerciseTemplateEntity> = emptyList(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        recoveryWorkoutIds: Set<String> = emptySet()
     ): List<MainLiftPoint> {
         val resolvedLifts = resolveTrackedMainLifts(trackedLifts, exerciseTemplates)
         if (resolvedLifts.isEmpty()) return emptyList()
@@ -313,7 +319,12 @@ object TrainingAnalyticsEngine {
         for (s in sets) {
             if (!s.isCompleted) continue
             val matched = matchTrackedLift(s, resolvedLifts) ?: continue
-            val e1rm = computeSetE1rmLb(s, sortedBodyweights, zoneId) ?: continue
+            val e1rm = computeSetE1rmLb(
+                set = s,
+                sortedBodyweights = sortedBodyweights,
+                zoneId = zoneId,
+                isRecoveryWorkout = s.workoutId in recoveryWorkoutIds
+            ) ?: continue
             val reps = s.reps ?: continue
             val loggedLb = (s.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
             val topWeightLb = if (loggedLb > 0.0) {
@@ -829,8 +840,10 @@ object TrainingAnalyticsEngine {
         zoneId: ZoneId = ZoneId.systemDefault(),
         hrSessions: List<HrSessionEntity> = emptyList(),
         maxHrBpm: Int = TrainingConfig.DEFAULT_MAX_HR_BPM,
-        hcExercises: List<HealthConnectExerciseEntity> = emptyList()
+        hcExercises: List<HealthConnectExerciseEntity> = emptyList(),
+        workouts: List<WorkoutEntity> = emptyList()
     ): List<WorkoutLogRow> {
+        val workoutById = workouts.associateBy { it.id }
         data class TopSet(
             val name: String,
             val kg: Double,
@@ -987,15 +1000,23 @@ object TrainingAnalyticsEngine {
                         )
                     }
 
+                val allWorkoutSets = w.exercisesByIdx.values.flatten()
                 val overlayBands = if (bleDetail != null) {
                     computeWorkoutExerciseHrOverlay(
-                        workoutSets = w.exercisesByIdx.values.flatten(),
+                        workoutSets = allWorkoutSets,
                         hrDetail = bleDetail
                     )
                 } else {
                     emptyList()
                 }
-                val isLocalWorkout = w.id.startsWith("local_wk_")
+                val nonWarmupSets = allWorkoutSets.filter { !it.setType.equals("warmup", ignoreCase = true) }
+                val inferredRecovery = allWorkoutSets.isNotEmpty() && (
+                    (nonWarmupSets.isNotEmpty() && nonWarmupSets.all { it.setType.equals("recovery", ignoreCase = true) }) ||
+                        allWorkoutSets.all { it.setType.equals("recovery", ignoreCase = true) }
+                    )
+                val isRecovery = (workoutById[w.id]?.isRecovery == true) || inferredRecovery
+                val resolvedSource = workoutById[w.id]?.source
+                    ?: if (w.id.startsWith("local_wk_")) "LOCAL" else "HEVY"
 
                 WorkoutLogRow(
                     workoutId = w.id,
@@ -1012,7 +1033,8 @@ object TrainingAnalyticsEngine {
                     topSetsSummary = topSummary,
                     exercises = exercises,
                     exerciseOverlayBands = overlayBands,
-                    source = if (isLocalWorkout) "LOCAL" else "HEVY"
+                    source = resolvedSource,
+                    isRecovery = isRecovery
                 )
             }
     }
@@ -1045,7 +1067,10 @@ object TrainingAnalyticsEngine {
                     val nearestBpm = points.minByOrNull { abs(it.tSec - rawSec) }?.bpm
                     val wLb = st.weightKg?.takeIf { it > 0.0 }?.let { it * TrainingConfig.LB_PER_KG }
                     val label = buildString {
-                        if (st.setType.equals("warmup", true)) append("W ")
+                        when {
+                            st.setType.equals("warmup", true) -> append("W ")
+                            st.setType.equals("recovery", true) -> append("R ")
+                        }
                         if (!st.side.isNullOrBlank()) append("${st.side} ")
                         if (wLb != null) {
                             val r = (wLb * 2.0).roundToInt() / 2.0
@@ -1424,10 +1449,12 @@ object TrainingAnalyticsEngine {
     fun computeSetE1rmLb(
         set: WorkoutSetEntity,
         sortedBodyweights: List<BodyMeasurementEntity>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        isRecoveryWorkout: Boolean = false
     ): Double? {
         if (!set.isCompleted) return null
         if (set.setType.equals("warmup", ignoreCase = true)) return null
+        if (isRecoveryWorkout || set.setType.equals("recovery", ignoreCase = true)) return null
         val reps = set.reps ?: return null
         if (reps < 1 || reps > TrainingConfig.MAX_E1RM_REPS) return null
 
@@ -1477,7 +1504,8 @@ object TrainingAnalyticsEngine {
         template: ExerciseTemplateEntity,
         allSets: List<WorkoutSetEntity>,
         sortedBodyweights: List<BodyMeasurementEntity>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        recoveryWorkoutIds: Set<String> = emptySet()
     ): ExercisePrSummary {
         val matching = allSets.filter { it.isCompleted && setMatchesTemplate(it, template) }
         return computePrSummaryForMatchedSets(
@@ -1486,7 +1514,8 @@ object TrainingAnalyticsEngine {
             title = template.title,
             matchingSets = matching,
             sortedBodyweights = sortedBodyweights,
-            zoneId = zoneId
+            zoneId = zoneId,
+            recoveryWorkoutIds = recoveryWorkoutIds
         )
     }
 
@@ -1494,7 +1523,8 @@ object TrainingAnalyticsEngine {
         templates: List<ExerciseTemplateEntity>,
         allSets: List<WorkoutSetEntity>,
         sortedBodyweights: List<BodyMeasurementEntity>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        recoveryWorkoutIds: Set<String> = emptySet()
     ): Map<String, ExercisePrSummary> {
         val completed = allSets.filter { it.isCompleted }
         val byTemplateId = completed
@@ -1515,7 +1545,8 @@ object TrainingAnalyticsEngine {
                     title = tpl.title,
                     matchingSets = matched,
                     sortedBodyweights = sortedBodyweights,
-                    zoneId = zoneId
+                    zoneId = zoneId,
+                    recoveryWorkoutIds = recoveryWorkoutIds
                 )
             }
         }
@@ -1526,7 +1557,8 @@ object TrainingAnalyticsEngine {
         template: ExerciseTemplateEntity,
         allSets: List<WorkoutSetEntity>,
         sortedBodyweights: List<BodyMeasurementEntity>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        recoveryWorkoutIds: Set<String> = emptySet()
     ): ExerciseDetailData {
         val matching = allSets.filter { it.isCompleted && setMatchesTemplate(it, template) }
         val prSummary = computePrSummaryForMatchedSets(
@@ -1535,7 +1567,8 @@ object TrainingAnalyticsEngine {
             title = template.title,
             matchingSets = matching,
             sortedBodyweights = sortedBodyweights,
-            zoneId = zoneId
+            zoneId = zoneId,
+            recoveryWorkoutIds = recoveryWorkoutIds
         )
 
         val byWorkout = matching.groupBy { it.workoutId }
@@ -1545,6 +1578,14 @@ object TrainingAnalyticsEngine {
         for ((workoutId, wSets) in byWorkout) {
             val sorted = wSets.sortedWith(compareBy<WorkoutSetEntity> { it.exerciseIndex }.thenBy { it.setIndex })
             val first = sorted.first()
+            val isRecoveryWorkout = workoutId in recoveryWorkoutIds
+            val nonWarmup = sorted.filter { !it.setType.equals("warmup", ignoreCase = true) }
+            val isRecoverySession = isRecoveryWorkout || (
+                sorted.isNotEmpty() && (
+                    (nonWarmup.isNotEmpty() && nonWarmup.all { it.setType.equals("recovery", ignoreCase = true) }) ||
+                        sorted.all { it.setType.equals("recovery", ignoreCase = true) }
+                    )
+                )
             var sessionVol = 0.0
             var bestSessionE1rm: Double? = null
             var bestTopWeight = 0.0
@@ -1554,7 +1595,12 @@ object TrainingAnalyticsEngine {
                 val vol = computeSetVolumeLb(s, sortedBodyweights, zoneId)
                 sessionVol += vol
                 val wLb = s.weightKg?.takeIf { it > 0.0 }?.let { it * TrainingConfig.LB_PER_KG }
-                val e1rm = computeSetE1rmLb(s, sortedBodyweights, zoneId)
+                val e1rm = computeSetE1rmLb(
+                    set = s,
+                    sortedBodyweights = sortedBodyweights,
+                    zoneId = zoneId,
+                    isRecoveryWorkout = isRecoveryWorkout
+                )
                 if (e1rm != null && (bestSessionE1rm == null || e1rm > bestSessionE1rm!!)) {
                     bestSessionE1rm = e1rm
                     bestTopWeight = wLb ?: 0.0
@@ -1590,7 +1636,8 @@ object TrainingAnalyticsEngine {
                 notes = sorted.firstNotNullOfOrNull { it.exerciseNotes?.takeIf { n -> n.isNotBlank() } },
                 totalVolumeLb = sessionVol.roundToLong(),
                 bestE1rmLb = bestSessionE1rm?.roundToInt(),
-                sets = setItems
+                sets = setItems,
+                isRecovery = isRecoverySession
             )
         }
 
@@ -1604,8 +1651,8 @@ object TrainingAnalyticsEngine {
 
     /**
      * Evaluates whether a newly completed working set beats any historical PR for that exercise.
-     * Returns an empty set for warm-ups, incomplete sets, or when no prior baseline exists yet
-     * (set `requirePriorBaseline = false` to also award first-ever records).
+     * Returns an empty set for warm-ups, recovery sets/workouts, incomplete sets, or when no prior
+     * baseline exists yet (set `requirePriorBaseline = false` to also award first-ever records).
      */
     fun detectNewPrsForSet(
         previousPrs: ExercisePrSummary?,
@@ -1613,10 +1660,12 @@ object TrainingAnalyticsEngine {
         currentSessionVolumeLb: Long? = null,
         sortedBodyweights: List<BodyMeasurementEntity>,
         requirePriorBaseline: Boolean = true,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        isRecoveryWorkout: Boolean = false
     ): Set<PrCategory> {
         if (!candidateSet.isCompleted) return emptySet()
         if (candidateSet.setType.equals("warmup", ignoreCase = true)) return emptySet()
+        if (isRecoveryWorkout || candidateSet.setType.equals("recovery", ignoreCase = true)) return emptySet()
         if (requirePriorBaseline && (previousPrs == null || previousPrs.totalWorkingSets == 0)) {
             return emptySet()
         }
@@ -1625,7 +1674,12 @@ object TrainingAnalyticsEngine {
         val reps = candidateSet.reps ?: 0
         val weightLb = (candidateSet.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
         val setVolLb = computeSetVolumeLb(candidateSet, sortedBodyweights, zoneId).roundToLong()
-        val e1rmLb = computeSetE1rmLb(candidateSet, sortedBodyweights, zoneId)?.roundToInt()
+        val e1rmLb = computeSetE1rmLb(
+            set = candidateSet,
+            sortedBodyweights = sortedBodyweights,
+            zoneId = zoneId,
+            isRecoveryWorkout = isRecoveryWorkout
+        )?.roundToInt()
 
         if (weightLb > 0.0 && reps > 0) {
             val prevMax = previousPrs?.heaviestWeightLb ?: 0.0
@@ -1666,7 +1720,8 @@ object TrainingAnalyticsEngine {
         title: String,
         matchingSets: List<WorkoutSetEntity>,
         sortedBodyweights: List<BodyMeasurementEntity>,
-        zoneId: ZoneId
+        zoneId: ZoneId,
+        recoveryWorkoutIds: Set<String> = emptySet()
     ): ExercisePrSummary {
         if (matchingSets.isEmpty()) {
             return ExercisePrSummary(
@@ -1693,12 +1748,17 @@ object TrainingAnalyticsEngine {
 
         var workingSetCount = 0
         var lastPerformedMs: Long? = null
+        val allSessionWorkoutIds = linkedSetOf<String>()
         val sessionVolByWorkout = linkedMapOf<String, Pair<Long, Double>>() // workoutId -> (startMs, vol)
 
         for (s in matchingSets) {
+            allSessionWorkoutIds += s.workoutId
             if (lastPerformedMs == null || s.startEpochMs > lastPerformedMs!!) {
                 lastPerformedMs = s.startEpochMs
             }
+            val isRecovery = s.workoutId in recoveryWorkoutIds || s.setType.equals("recovery", ignoreCase = true)
+            if (isRecovery) continue
+
             val vol = computeSetVolumeLb(s, sortedBodyweights, zoneId)
             val prevSess = sessionVolByWorkout[s.workoutId]
             sessionVolByWorkout[s.workoutId] = (prevSess?.first ?: s.startEpochMs) to ((prevSess?.second ?: 0.0) + vol)
@@ -1762,7 +1822,7 @@ object TrainingAnalyticsEngine {
             bestSessionVolumeDateMs = bestSessEntry?.first,
             bestReps = bestReps,
             bestRepsDateMs = bestRepsDateMs,
-            totalSessions = sessionVolByWorkout.size,
+            totalSessions = allSessionWorkoutIds.size,
             totalWorkingSets = workingSetCount,
             lastPerformedMs = lastPerformedMs
         )
