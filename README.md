@@ -60,10 +60,11 @@ The entire app was **built with Antigravity**, and the repository is structured 
 ## Features
 
 ### Strength Training & Tracking
-- **Native Strength Workout Runner:** Fast gym-friendly set/rep/weight/RPE logging with warm-up, normal, failure, and drop sets; auto-starting rest timer with audio/vibration cues and foreground notification; side-by-side **Previous Session** reference; two-layer persistent routine/setup notes and live session notes; unilateral L/R tracking (`1L`/`1R`, `2L`/`2R`, rest timer triggers only after both sides complete); deduplicated live PR trophy badges; per-exercise total volume; crash-proof Room auto-checkpointing; and mid-workout add/swap/reorder.
+- **Native Strength Workout Runner:** Fast gym-friendly set/rep/weight/RPE logging with warm-up, normal, recovery (`R`), failure, and drop sets; auto-starting rest timer with audio/vibration cues and foreground notification; side-by-side **Previous Session** reference (automatically skipping newer recovery sessions during normal workouts or badging `R ` when only recovery history exists); two-layer persistent routine/setup notes and live session notes; unilateral L/R tracking (`1L`/`1R`, `2L`/`2R`, `R·L`/`R·R`, rest timer triggers only after both sides complete); deduplicated live PR trophy badges; per-exercise total volume; crash-proof Room auto-checkpointing; and mid-workout add/swap/reorder.
+- **Recovery & Deload Workouts:** Flag an entire workout or routine as **Recovery** (live, while editing a completed workout, in the Routine Editor, or via AI Coach proposals) or tag individual sets as **Recovery (`R`)** (including voice commands like *"recovery set..."* or *"deload..."*). Recovery workouts and sets still count toward volume, working sets, minutes, and session frequency, while being excluded from e1RM calculations, Main Lift Progress, Exercise Detail e1RM trends, and PR detection. Track and filter them with teal **Recovery** badges across the Dashboard, Workout Summary, Exercise Detail, and **All Workouts** history, and tap **"Should I deload?"** in Coach for recovery-cadence guidance.
 - **Local Exercise Library & Smart Volume Math:** 155 curated starter exercises (115 general barbell, trap bar, EZ-bar, dumbbell, kettlebell, cable, machine, and bodyweight movements plus an optional 40-exercise **Tonal Equipment Pack** toggled off by default). Create unlimited custom exercises, rename/merge/archive, use 1-tap **Clone to Equipment**, and inspect per-exercise history, e1RM trends, and PRs. Load-basis volume math distinguishes bilateral per-hand dumbbells (`×2`), unilateral single-side sets (`×1`), pure/weighted/assisted bodyweight (using your latest weigh-in), and duration/weighted carries while preserving imported `LEGACY_HEVY` volume math untouched.
-- **Native Routines, Folders & Starter Packs:** Full local CRUD for routines and folders (create, edit, duplicate, delete, reorder, supersets) plus 1-tap **Starter Routine Packs** (*Full Body A/B*, *Upper / Lower*, *Push / Pull / Legs*).
-- **Hands-Free Voice Logging & Coach Voice Input:** Log weights, reps, RPE, L/R sides, rest timers, and undo commands during active workouts using three selectable trigger modes (**Tap-to-Talk**, **Bluetooth Earbud / Media Button**, or **Continuous Hands-Free** with wake word). Uses an instant offline parser with optional Gemini Flash fallback and spoken TTS readback. Also includes voice dictation directly inside the AI Coach composer.
+- **Native Routines, Folders & Starter Packs:** Full local CRUD for routines and folders (create, edit, duplicate, delete, reorder, supersets, and Recovery / Deload routines that auto-enable Recovery mode on launch) plus 1-tap **Starter Routine Packs** (*Full Body A/B*, *Upper / Lower*, *Push / Pull / Legs*).
+- **Hands-Free Voice Logging & Coach Voice Input:** Log weights, reps, RPE, L/R sides, recovery/deload sets, rest timers, and undo commands during active workouts using three selectable trigger modes (**Tap-to-Talk**, **Bluetooth Earbud / Media Button**, or **Continuous Hands-Free** with wake word). Uses an instant offline parser with optional Gemini Flash fallback and spoken TTS readback. Also includes voice dictation directly inside the AI Coach composer.
 
 ### Direct BLE Hardware (Dual Concurrency)
 - **Garmin / Standard BLE Heart Rate Strap (`0x180D` + Battery `0x180F`):** Pair any standard GATT heart rate strap (Garmin HRM-Dual, HRM-Pro, HRM-Pro Plus, HRM 200/600), monitor live BPM and battery, auto-record 1 Hz HR streams alongside strength workouts via a foreground service, and view the post-workout **HR + Exercise Timeline Overlay** (shaded exercise blocks, set completion markers, 5-zone breakdown, peak & 1-minute recovery drop).
@@ -72,15 +73,15 @@ The entire app was **built with Antigravity**, and the repository is structured 
 ### Recovery, Analytics & AI Coaching
 - **Bidirectional Google Health / Android Health Connect:** Pull sleep duration and stages, resting HR, overnight HRV (RMSSD), daily steps and calories, body composition, and external activities onto your Dashboard and into AI Coach context — plus automatic Health Connect HR fallback for imported workouts. Export Training Hub strength workouts (with exercises), air-bike rides (with VPR/distance/calories), and 1 Hz HR streams back to Google Health.
 - **Natural-Language AI Reports, Saved Reports & Shareable Graphics:** Ask Gemini Coach in plain English for custom breakdowns, trends, or comparisons across lifting sets, workouts, exercises, air-bike rides, HR, bodyweight, and Health Connect recovery.
-  - **Air-Gapped On-Device SQL Sandbox:** Gemini generates and self-heals read-only SQL executed against a disposable in-memory SQLite reporting database (`PRAGMA query_only = ON`) that mirrors Training Hub's smart volume and e1RM math — your main Room database is never directly writable.
+  - **Air-Gapped On-Device SQL Sandbox:** Gemini generates and self-heals read-only SQL executed against a disposable in-memory SQLite reporting database (`PRAGMA query_only = ON`) that mirrors Training Hub's smart volume and e1RM math — including `is_recovery` and `set_type = 'recovery'` (`e1rm_lb = NULL` with `volume_lb` preserved) — while your main Room database is never directly writable.
   - **Interactive Report Cards:** View KPI summary tiles, interactive tap/drag bar, stacked-bar, and line charts, compact data tables with friendly formatted column headers, and collapsible SQL inspection.
   - **Saved Reports & Offline Refresh:** Save any report to re-run its query locally on-device with zero AI tokens whenever you want fresh numbers; rename, delete, or jump back into Coach to refine it.
   - **Pinned Reports on Dashboard:** Pin saved reports into a customizable **Pinned Reports** Dashboard section with ordering controls, collapsed data tables by default on charted reports, and automatic offline batch refresh whenever training, recovery, or bodyweight data updates.
   - **Shareable Report Graphics & Copy:** Export crisp 1080px branded PNG report cards via the Android Share Sheet (ready for social media or messaging) or copy formatted plain-text summaries to the clipboard.
-- **Customizable Dashboard & Full History:** Reorder, collapse, or hide Dashboard sections (including **Pinned Reports**); configure tracked **Main Lifts** (e1RM chart and Best/Latest table) right inside the app; tune recent item counts; browse **All Workouts** and **All Rides** history screens; and log local bodyweight entries.
+- **Customizable Dashboard & Full History:** Reorder, collapse, or hide Dashboard sections (including **Pinned Reports**); configure tracked **Main Lifts** (e1RM chart and Best/Latest table) right inside the app; tune recent item counts; browse **All Workouts** (including **Recovery** filter & search) and **All Rides** history screens; and log local bodyweight entries.
 - **Multi-LLM AI Coach (No Subscription Lock-In):**
-  - **In-App Gemini Coach:** Add a Google AI Studio Gemini API key for multi-turn coaching threads, live model selection, voice dictation, athlete/equipment notes, natural-language report generation, and a **Routine Review & Approve Editor** that saves directly to your local database.
-  - **Share & Import Bridge (Claude, ChatGPT, Gemini mobile apps):** 1-tap **Share to AI Coach** exports your training history, PRs, HR, recovery metrics, and JSON schema via the Android Share Sheet / clipboard so you can use your existing consumer AI subscription, then paste or share routine JSON back into Training Hub — zero API keys required.
+  - **In-App Gemini Coach:** Add a Google AI Studio Gemini API key for multi-turn coaching threads, live model selection, voice dictation, athlete/equipment notes, deload readiness coaching (*"Should I deload?"*), natural-language report generation, and a **Routine Review & Approve Editor** (including `is_recovery` and `recovery` set support via `propose_routine`) that saves directly to your local database.
+  - **Share & Import Bridge (Claude, ChatGPT, Gemini mobile apps):** 1-tap **Share to AI Coach** exports your training history (with `[RECOVERY]` tags and cadence summary), PRs, HR, recovery metrics, and JSON schema (including `is_recovery` / `recovery` sets) via the Android Share Sheet / clipboard so you can use your existing consumer AI subscription, then paste or share routine JSON back into Training Hub — zero API keys required.
 
 ### Privacy & Portability
 - **Encrypted Portable Backup & Restore:** Export all 18 local Room tables (including Coach threads/messages and saved reports) plus preferences (including pinned Dashboard reports) as a compressed `.json.gz` snapshot to Google Drive (SAF) or via Quick Share. Supports **Merge** (great for phone ↔ tablet) and **Replace** restore modes, with optional passphrase-encrypted (`AES-256-GCM`) credential bundling.
@@ -145,7 +146,7 @@ Local signed release builds (`./gradlew assembleRelease`) require `release.jks` 
 Release signing credentials live in encrypted GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Forks can supply their own signing secrets and release seamlessly (the upstream SHA-256 certificate fingerprint check is scoped to `bSharpCyclist/training-hub`).
 
 To cut a signed release:
-1. Increment `versionCode` and update `versionName` in `app/build.gradle.kts` (and include a lossless Room `Migration` + unit test for any schema change).
+1. Increment `versionCode` and update `versionName` in `app/build.gradle.kts` (include a lossless Room `Migration` + unit test for any schema change, and update `README.md` for any new features or user-facing changes).
 2. Verify locally with `./gradlew testDebugUnitTest assembleDebug`.
 3. Trigger a pre-release signed build on your branch if testing on hardware:
    ```bash
@@ -153,10 +154,10 @@ To cut a signed release:
    ```
 4. After merging to `main`, create and push a version tag:
    ```bash
-   git tag -a v1.0.17 -m "Release v1.0.17"
-   git push origin v1.0.17
+   git tag -a v1.0.18 -m "Release v1.0.18"
+   git push origin v1.0.18
    ```
-   GitHub Actions automatically runs unit tests, builds and signs the APK, and attaches `TrainingHub-v1.0.17-release.apk` to the GitHub Release.
+   GitHub Actions automatically runs unit tests, builds and signs the APK, and attaches `TrainingHub-v1.0.18-release.apk` to the GitHub Release.
 
 ---
 
