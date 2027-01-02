@@ -245,7 +245,9 @@ class HealthConnectTest {
             liftHr = emptyList(),
             hcDaily = daily,
             hcExercises = exercises,
-            hcExports = exports
+            hcExports = exports,
+            nowEpochMs = Instant.parse("2026-12-28T12:00:00Z").toEpochMilli(),
+            zoneId = java.time.ZoneOffset.UTC
         )
 
         val hc = dashboard.healthConnect

@@ -359,6 +359,63 @@ fun RoutineReviewScreen(
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val nextRecovery = !draft.isRecovery
+                                    val updatedExercises = draft.exercises.map { ex ->
+                                        ex.copy(
+                                            sets = ex.sets.map { s ->
+                                                when {
+                                                    nextRecovery && s.type != "warmup" -> s.copy(type = "recovery")
+                                                    !nextRecovery && s.type == "recovery" -> s.copy(type = "normal")
+                                                    else -> s
+                                                }
+                                            }
+                                        )
+                                    }
+                                    draft = draft.copy(isRecovery = nextRecovery, exercises = updatedExercises)
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Recovery / Deload Routine",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (draft.isRecovery) {
+                                        "Counts toward volume & frequency; excluded from e1RM & PRs."
+                                    } else {
+                                        "Enable to mark working sets as Recovery (R) on launch."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (draft.isRecovery) ChartPalette.SeriesTeal else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = draft.isRecovery,
+                                onCheckedChange = { nextRecovery ->
+                                    val updatedExercises = draft.exercises.map { ex ->
+                                        ex.copy(
+                                            sets = ex.sets.map { s ->
+                                                when {
+                                                    nextRecovery && s.type != "warmup" -> s.copy(type = "recovery")
+                                                    !nextRecovery && s.type == "recovery" -> s.copy(type = "normal")
+                                                    else -> s
+                                                }
+                                            }
+                                        )
+                                    }
+                                    draft = draft.copy(isRecovery = nextRecovery, exercises = updatedExercises)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -388,6 +445,7 @@ fun RoutineReviewScreen(
                     pairedTitles = pairedTitles,
                     isContinuedFromPrev = isContinuedFromPrev,
                     isLinkedToNext = isLinkedToNext,
+                    isRecoveryRoutine = draft.isRecovery,
                     onUpdate = { updated ->
                         val next = draft.exercises.toMutableList()
                         next[exIdx] = updated
@@ -543,7 +601,11 @@ fun RoutineReviewScreen(
                                                 title = tpl.title,
                                                 restSeconds = tpl.defaultRestSeconds,
                                                 sets = listOf(
-                                                    RoutineSetDraft(type = "normal", weightLb = null, reps = 10)
+                                                    RoutineSetDraft(
+                                                        type = if (draft.isRecovery) "recovery" else "normal",
+                                                        weightLb = null,
+                                                        reps = 10
+                                                    )
                                                 )
                                             )
                                         } else {
@@ -625,7 +687,13 @@ fun RoutineReviewScreen(
                             exerciseTemplateId = created.id,
                             title = created.title,
                             restSeconds = created.defaultRestSeconds,
-                            sets = listOf(RoutineSetDraft(type = "normal", weightLb = null, reps = 10))
+                            sets = listOf(
+                                RoutineSetDraft(
+                                    type = if (draft.isRecovery) "recovery" else "normal",
+                                    weightLb = null,
+                                    reps = 10
+                                )
+                            )
                         )
                     } else if (targetIdx in next.indices) {
                         next[targetIdx] = next[targetIdx].copy(
@@ -707,6 +775,7 @@ private fun ExerciseDraftCard(
     pairedTitles: List<String>,
     isContinuedFromPrev: Boolean,
     isLinkedToNext: Boolean,
+    isRecoveryRoutine: Boolean = false,
     onUpdate: (RoutineExerciseDraft) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -983,7 +1052,8 @@ private fun ExerciseDraftCard(
                 TextButton(
                     onClick = {
                         val last = exercise.sets.lastOrNull()
-                        val newSet = last?.copy(type = "normal") ?: RoutineSetDraft(type = "normal", reps = 8)
+                        val defaultType = if (isRecoveryRoutine) "recovery" else "normal"
+                        val newSet = last?.copy(type = defaultType) ?: RoutineSetDraft(type = defaultType, reps = 8)
                         onUpdate(exercise.copy(sets = exercise.sets + newSet))
                     }
                 ) {
@@ -1010,12 +1080,14 @@ private fun SetDraftRow(
         "warmup" -> "W"
         "dropset" -> "D"
         "failure" -> "F"
+        "recovery" -> "R"
         else -> (workingSetNumber ?: 1).toString()
     }
     val badgeColor = when (set.type) {
         "warmup" -> ChartPalette.SeriesOrange
         "dropset" -> ChartPalette.SeriesBlue
         "failure" -> ChartPalette.SeriesRose
+        "recovery" -> ChartPalette.SeriesTeal
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -1061,6 +1133,7 @@ private fun SetDraftRow(
                 val options = listOf(
                     Triple("warmup", "W", "Warm-up Set"),
                     Triple("normal", (workingSetNumber ?: 1).toString(), "Working Set"),
+                    Triple("recovery", "R", "Recovery Set"),
                     Triple("dropset", "D", "Drop Set"),
                     Triple("failure", "F", "Failure Set")
                 )

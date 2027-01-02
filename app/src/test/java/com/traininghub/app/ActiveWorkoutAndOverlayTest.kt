@@ -306,4 +306,123 @@ class ActiveWorkoutAndOverlayTest {
         assertTrue(dlBand.maxHr!! > benchBand.maxHr!!)
         assertTrue(dlBand.setMarkers[0].setLabel.contains("275lb×5"))
     }
+
+    @Test
+    fun `SetWorkoutRecovery toggles sets, suppresses PRs while preserving volume, and supports defaults and undo`() {
+        val baseState = ActiveWorkoutState(
+            isActive = true,
+            workoutId = "local_wk_rec_test",
+            title = "Push",
+            startedAtMs = 1_766_900_000_000L
+        )
+        val prBaseline = mapOf(
+            "tpl_db_curl" to ExercisePrSummary(
+                exerciseKey = "tpl_db_curl",
+                exerciseTemplateId = "tpl_db_curl",
+                exerciseTitle = "Bicep Curl",
+                heaviestWeightLb = 20.0,
+                bestE1rmLb = 26,
+                bestSetVolumeLb = 400L,
+                bestSessionVolumeLb = 800L,
+                bestReps = 10,
+                totalSessions = 2,
+                totalWorkingSets = 6
+            )
+        )
+
+        var state = ActiveWorkoutReducer.reduce(baseState, WorkoutCommand.AddExercise(dbCurlTemplate), prBaseline, bodyweights).nextState
+        state = ActiveWorkoutReducer.reduce(state, WorkoutCommand.UpdateSetValues(0, 0, weightLb = 30.0, reps = 10, rpe = null), prBaseline, bodyweights).nextState
+        state = ActiveWorkoutReducer.reduce(state, WorkoutCommand.ToggleSetCompleted(0, 0, nowMs = 1_766_900_030_000L), prBaseline, bodyweights).nextState
+        assertTrue(state.exercises[0].sets[0].prsHit.isNotEmpty())
+        assertNotNull(state.lastPrBanner)
+        assertEquals(600L, state.totalVolumeLb) // (30 * 2) * 10
+
+        val flaggedOutcome = ActiveWorkoutReducer.reduce(state, WorkoutCommand.SetWorkoutRecovery(true), prBaseline, bodyweights)
+        val flagged = flaggedOutcome.nextState
+        assertTrue(flagged.isRecovery)
+        assertTrue(flaggedOutcome.recordUndoSnapshot)
+        assertEquals("recovery", flagged.exercises[0].sets[0].setType)
+        assertTrue("Recovery workout must suppress PRs", flagged.exercises[0].sets[0].prsHit.isEmpty())
+        assertNull("Recovery workout must clear PR banner", flagged.lastPrBanner)
+        assertEquals("Recovery workout must preserve total volume", 600L, flagged.totalVolumeLb)
+
+        // AddSet, AddExercise, and LogNextSet default to recovery in recovery mode
+        var withMore = ActiveWorkoutReducer.reduce(flagged, WorkoutCommand.AddSet(0), prBaseline, bodyweights).nextState
+        assertEquals("recovery", withMore.exercises[0].sets.last().setType)
+
+        withMore = ActiveWorkoutReducer.reduce(withMore, WorkoutCommand.AddExercise(singleArmTonalTemplate), prBaseline, bodyweights).nextState
+        assertEquals("recovery", withMore.exercises[1].sets.first().setType)
+
+        withMore = ActiveWorkoutReducer.reduce(
+            withMore,
+            WorkoutCommand.LogNextSet(exerciseIndex = 1, weightLb = 20.0, reps = 10, nowMs = 1_766_900_060_000L),
+            prBaseline,
+            bodyweights
+        ).nextState
+        assertEquals("recovery", withMore.exercises[1].sets.first().setType)
+
+        // Turning recovery off reverts recovery sets back to normal
+        val cleared = ActiveWorkoutReducer.reduce(flagged, WorkoutCommand.SetWorkoutRecovery(false), prBaseline, bodyweights).nextState
+        assertFalse(cleared.isRecovery)
+        assertEquals("normal", cleared.exercises[0].sets[0].setType)
+        assertTrue(cleared.exercises[0].sets[0].prsHit.isNotEmpty())
+    }
+
+    @Test
+    fun `selectPreviousSessionForExercise skips newer recovery session for normal workouts and falls back with R badge`() {
+        val normalMs = 1_766_800_000_000L
+        val recoveryMs = 1_766_900_000_000L
+        val normalSet = WorkoutSetEntity(
+            id = "s_norm", workoutId = "wk_norm", workoutTitle = "Heavy Push",
+            startTimeIso = "2026-12-27T10:00:00Z", endTimeIso = "2026-12-27T11:00:00Z",
+            startEpochMs = normalMs, endEpochMs = normalMs + 3600_000L,
+            exerciseIndex = 0, exerciseTitle = "Bicep Curl", exerciseTemplateId = "tpl_db_curl",
+            exerciseType = "weight_reps", exerciseNotes = "Normal note",
+            setIndex = 0, setType = "normal", weightKg = 25.0 * TrainingConfig.KG_PER_LB, reps = 10,
+            rpe = 8.0, durationSeconds = null, distanceMeters = null
+        )
+        val recSet = normalSet.copy(
+            id = "s_rec", workoutId = "wk_rec", workoutTitle = "Deload",
+            startTimeIso = "2026-12-28T10:00:00Z", endTimeIso = "2026-12-28T10:30:00Z",
+            startEpochMs = recoveryMs, endEpochMs = recoveryMs + 1800_000L,
+            exerciseNotes = "Deload note", setType = "recovery",
+            weightKg = 15.0 * TrainingConfig.KG_PER_LB, reps = 12
+        )
+
+        // Normal workout skips newer recovery session
+        val forNormal = ActiveWorkoutReducer.selectPreviousSessionForExercise(
+            historySets = listOf(normalSet, recSet),
+            recoveryWorkoutIds = setOf("wk_rec"),
+            templateId = "tpl_db_curl",
+            title = "Bicep Curl",
+            forRecoveryWorkout = false
+        )
+        assertFalse(forNormal.isFromRecoverySession)
+        assertEquals("wk_norm", forNormal.sets.single().workoutId)
+        assertEquals("Normal note", forNormal.note)
+
+        // Recovery workout picks most recent session (including recovery)
+        val forRec = ActiveWorkoutReducer.selectPreviousSessionForExercise(
+            historySets = listOf(normalSet, recSet),
+            recoveryWorkoutIds = setOf("wk_rec"),
+            templateId = "tpl_db_curl",
+            title = "Bicep Curl",
+            forRecoveryWorkout = true
+        )
+        assertTrue(forRec.isFromRecoverySession)
+        assertEquals("wk_rec", forRec.sets.single().workoutId)
+
+        // Normal workout falls back to recovery session when only recovery history exists
+        val fallback = ActiveWorkoutReducer.selectPreviousSessionForExercise(
+            historySets = listOf(recSet),
+            recoveryWorkoutIds = setOf("wk_rec"),
+            templateId = "tpl_db_curl",
+            title = "Bicep Curl",
+            forRecoveryWorkout = false
+        )
+        assertTrue(fallback.isFromRecoverySession)
+        assertEquals("wk_rec", fallback.sets.single().workoutId)
+        val recPrevLabel = ActiveWorkoutReducer.formatPreviousSetLabel(15.0, 12, null, null, isRecovery = true)
+        assertTrue(recPrevLabel != null && recPrevLabel.startsWith("R "))
+    }
 }

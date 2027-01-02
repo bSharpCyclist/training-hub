@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.traininghub.app.data.workout.CompletedWorkoutSummary
 import com.traininghub.app.domain.model.WorkoutLogRow
 import com.traininghub.app.ui.components.Formatters
+import com.traininghub.app.ui.components.RecoveryBadge
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.components.WorkoutHrZonesSection
 import com.traininghub.app.ui.theme.ChartPalette
@@ -100,13 +101,30 @@ fun WorkoutSummaryScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (w.isRecovery) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RecoveryBadge()
+                                Text(
+                                    text = "Included in volume totals, excluded from e1RM & PRs.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             SummaryStatTile("Duration", "${w.minutes} min", Modifier.weight(1f))
                             SummaryStatTile("Volume", "${Formatters.commaLong(w.volumeLb)} lb", Modifier.weight(1.2f))
-                            SummaryStatTile("Working Sets", "${w.workingSets}", Modifier.weight(1f))
+                            SummaryStatTile(
+                                if (w.isRecovery) "Recovery Sets" else "Working Sets",
+                                "${w.workingSets}",
+                                Modifier.weight(1f)
+                            )
                         }
                         if (summary.routineUpdated) {
                             Text(
@@ -226,7 +244,8 @@ fun WorkoutSummaryScreen(
                                 }
                                 val setsLine = ex.sets.joinToString("  ·  ") { s ->
                                     val pfx = buildString {
-                                        if (s.setType == "warmup") append("W ")
+                                        if (s.setType.equals("warmup", ignoreCase = true)) append("W ")
+                                        else if (s.setType.equals("recovery", ignoreCase = true)) append("R ")
                                         if (!s.side.isNullOrBlank()) append("${s.side} ")
                                     }
                                     val wt = Formatters.weightLb(s.weightLb)

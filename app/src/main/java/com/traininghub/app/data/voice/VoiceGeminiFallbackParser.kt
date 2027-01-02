@@ -66,7 +66,7 @@ class VoiceGeminiFallbackParser(
                 appendLine("Rules:")
                 appendLine("- Use 0-based exercise_index and set_index only if clearly referenced; otherwise null.")
                 appendLine("- side must be \"L\", \"R\", or null.")
-                appendLine("- set_type must be \"warmup\", \"normal\", \"dropset\", \"failure\", or null.")
+                appendLine("- set_type must be \"warmup\", \"normal\", \"dropset\", \"failure\", \"recovery\", or null.")
                 appendLine("- If the utterance is unrelated chatter, return {\"action\":\"unknown\"}.")
             }
 
@@ -118,7 +118,7 @@ class VoiceGeminiFallbackParser(
         val validExIdx = dto.exerciseIndex?.takeIf { it in state.exercises.indices }
         val validSetIdx = dto.setIndex?.takeIf { it in 0..19 }
         val validSide = dto.side?.uppercase()?.takeIf { it == "L" || it == "R" }
-        val validType = dto.setType?.lowercase()?.takeIf { it in setOf("warmup", "normal", "dropset", "failure") }
+        val validType = dto.setType?.lowercase()?.takeIf { it in setOf("warmup", "normal", "dropset", "failure", "recovery") }
 
         return when (dto.action.lowercase()) {
             "log_set" -> VoiceIntent.LogSet(

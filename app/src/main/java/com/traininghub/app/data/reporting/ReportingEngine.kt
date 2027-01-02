@@ -45,7 +45,8 @@ object ReportingSchemaSql {
             load_basis TEXT NOT NULL,
             volume_lb REAL NOT NULL,
             e1rm_lb REAL,
-            exercise_notes TEXT
+            exercise_notes TEXT,
+            is_recovery INTEGER NOT NULL
         )
         """.trimIndent(),
         "CREATE INDEX idx_rpt_sets_date ON rpt_sets(local_date)",
@@ -72,7 +73,8 @@ object ReportingSchemaSql {
             z5_pct INTEGER,
             recovery_floor_bpm INTEGER,
             post_peak_drop_1m_bpm INTEGER,
-            source TEXT NOT NULL
+            source TEXT NOT NULL,
+            is_recovery INTEGER NOT NULL
         )
         """.trimIndent(),
         "CREATE INDEX idx_rpt_workouts_date ON rpt_workouts(local_date)",
@@ -344,8 +346,9 @@ private class AndroidInMemorySqlSession private constructor(
                     workout_id, workout_title, local_date, month, week_start, day_of_week,
                     exercise_template_id, exercise_title, primary_muscle_group, secondary_muscles,
                     equipment, tonal_attachment, set_type, side, weight_lb, reps, rpe,
-                    duration_seconds, distance_meters, load_basis, volume_lb, e1rm_lb, exercise_notes
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    duration_seconds, distance_meters, load_basis, volume_lb, e1rm_lb, exercise_notes,
+                    is_recovery
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """.trimIndent()
             db.compileStatement(sql).use { stmt ->
                 for (r in rows) {
@@ -373,6 +376,7 @@ private class AndroidInMemorySqlSession private constructor(
                     stmt.bindDouble(21, r.volumeLb)
                     stmt.bindOptDouble(22, r.e1rmLb)
                     stmt.bindOptString(23, r.exerciseNotes)
+                    stmt.bindLong(24, if (r.isRecovery) 1L else 0L)
                     stmt.executeInsert()
                 }
             }
@@ -385,8 +389,8 @@ private class AndroidInMemorySqlSession private constructor(
                     workout_id, title, local_date, month, week_start, duration_min,
                     working_sets, total_sets, volume_lb, avg_hr, max_hr, hr_source,
                     z1_pct, z2_pct, z3_pct, z4_pct, z5_pct,
-                    recovery_floor_bpm, post_peak_drop_1m_bpm, source
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    recovery_floor_bpm, post_peak_drop_1m_bpm, source, is_recovery
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """.trimIndent()
             db.compileStatement(sql).use { stmt ->
                 for (r in rows) {
@@ -411,6 +415,7 @@ private class AndroidInMemorySqlSession private constructor(
                     stmt.bindOptLong(18, r.recoveryFloorBpm?.toLong())
                     stmt.bindOptLong(19, r.postPeakDrop1mBpm?.toLong())
                     stmt.bindString(20, r.source)
+                    stmt.bindLong(21, if (r.isRecovery) 1L else 0L)
                     stmt.executeInsert()
                 }
             }

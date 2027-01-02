@@ -379,8 +379,9 @@ private fun TrainingHubRoot(
             if (showBottomBar) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (activeWorkoutState.isActive) {
+                        val bannerTint = if (activeWorkoutState.isRecovery) ChartPalette.SeriesTeal else ChartPalette.SeriesEmerald
                         Surface(
-                            color = ChartPalette.SeriesEmerald.copy(alpha = 0.14f),
+                            color = bannerTint.copy(alpha = 0.14f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -392,12 +393,15 @@ private fun TrainingHubRoot(
                                 Icon(
                                     Icons.Default.FitnessCenter,
                                     contentDescription = null,
-                                    tint = ChartPalette.SeriesEmerald,
+                                    tint = bannerTint,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 val summaryText = buildString {
                                     append(activeWorkoutState.title.ifBlank { "Workout" })
+                                    if (activeWorkoutState.isRecovery) {
+                                        append(" · Recovery")
+                                    }
                                     if (!activeWorkoutState.isEditingCompleted) {
                                         append(" · ${Formatters.mmss(activeWorkoutState.elapsedSec)}")
                                     }
@@ -412,11 +416,11 @@ private fun TrainingHubRoot(
                                     text = summaryText,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = ChartPalette.SeriesEmerald,
+                                    color = bannerTint,
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { navController.navigate(ROUTE_ACTIVE_WORKOUT) }) {
-                                    Text("Open", color = ChartPalette.SeriesEmerald)
+                                    Text("Open", color = bannerTint)
                                 }
                             }
                         }

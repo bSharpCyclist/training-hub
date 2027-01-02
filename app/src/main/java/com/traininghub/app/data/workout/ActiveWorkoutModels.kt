@@ -29,7 +29,7 @@ data class RestTimerState(
 
 data class ActiveSetItem(
     val localKey: String = UUID.randomUUID().toString(),
-    val setType: String = "normal", // warmup, normal, dropset, failure
+    val setType: String = "normal", // warmup, normal, dropset, failure, recovery
     val previousLabel: String? = null,
     val previousWeightLb: Double? = null,
     val previousReps: Int? = null,
@@ -68,6 +68,12 @@ data class WorkoutPrAchievement(
     val categories: Set<PrCategory>
 )
 
+data class PreviousSessionSelection(
+    val sets: List<WorkoutSetEntity> = emptyList(),
+    val note: String? = null,
+    val isFromRecoverySession: Boolean = false
+)
+
 data class ActiveWorkoutState(
     val isActive: Boolean = false,
     val isEditingCompleted: Boolean = false,
@@ -89,7 +95,8 @@ data class ActiveWorkoutState(
     val canUndo: Boolean = false,
     val lastUndoDescription: String? = null,
     val lastPrBanner: String? = null,
-    val hrAutoLinked: Boolean = false
+    val hrAutoLinked: Boolean = false,
+    val isRecovery: Boolean = false
 )
 
 data class CompletedWorkoutSummary(
@@ -110,6 +117,7 @@ data class CompletedWorkoutSummary(
 sealed interface WorkoutCommand {
     data class UpdateTitle(val title: String) : WorkoutCommand
     data class UpdateWorkoutNotes(val notes: String) : WorkoutCommand
+    data class SetWorkoutRecovery(val isRecovery: Boolean) : WorkoutCommand
     data class FocusExercise(val exerciseIndex: Int) : WorkoutCommand
     data class UpdateSetValues(
         val exerciseIndex: Int,
@@ -147,13 +155,15 @@ sealed interface WorkoutCommand {
     data class AddExercise(
         val template: ExerciseTemplateEntity,
         val previousSets: List<WorkoutSetEntity> = emptyList(),
-        val previousNote: String? = null
+        val previousNote: String? = null,
+        val previousIsRecovery: Boolean = false
     ) : WorkoutCommand
     data class SwapExercise(
         val exerciseIndex: Int,
         val newTemplate: ExerciseTemplateEntity,
         val previousSets: List<WorkoutSetEntity> = emptyList(),
-        val previousNote: String? = null
+        val previousNote: String? = null,
+        val previousIsRecovery: Boolean = false
     ) : WorkoutCommand
     data class RemoveExercise(val exerciseIndex: Int) : WorkoutCommand
     data class MoveExercise(val fromIndex: Int, val toIndex: Int) : WorkoutCommand
@@ -198,6 +208,38 @@ object ActiveWorkoutReducer {
                 nextState = state.copy(workoutNotes = command.notes),
                 shouldCheckpoint = true
             )
+
+            is WorkoutCommand.SetWorkoutRecovery -> {
+                if (command.isRecovery == state.isRecovery) return ReducerOutcome(state)
+                val nextExercises = state.exercises.map { ex ->
+                    ex.copy(
+                        sets = ex.sets.map { s ->
+                            if (command.isRecovery) {
+                                s.copy(setType = "recovery")
+                            } else if (s.setType.equals("recovery", ignoreCase = true)) {
+                                s.copy(setType = "normal")
+                            } else {
+                                s
+                            }
+                        }
+                    )
+                }
+                val recomputed = recomputeMetricsAndPrs(
+                    state.copy(
+                        isRecovery = command.isRecovery,
+                        exercises = nextExercises,
+                        lastPrBanner = if (command.isRecovery) null else state.lastPrBanner
+                    ),
+                    prBaselineByTemplateId,
+                    sortedBodyweights
+                )
+                ReducerOutcome(
+                    nextState = recomputed,
+                    recordUndoSnapshot = true,
+                    undoLabel = if (command.isRecovery) "Flagged workout as Recovery" else "Cleared Recovery flag",
+                    shouldCheckpoint = true
+                )
+            }
 
             is WorkoutCommand.FocusExercise -> ReducerOutcome(
                 nextState = state.copy(
@@ -352,7 +394,7 @@ object ActiveWorkoutReducer {
                 val resolvedReps = command.reps ?: curSet.reps ?: curSet.previousReps
                 val resolvedDuration = command.durationSeconds ?: curSet.durationSeconds
                 val resolvedSide = command.side ?: curSet.side
-                val resolvedType = command.setType ?: curSet.setType
+                val resolvedType = command.setType ?: if (state.isRecovery) "recovery" else curSet.setType
                 val wasAlreadyCompleted = curSet.isCompleted
 
                 val updated = curSet.copy(
@@ -404,8 +446,13 @@ object ActiveWorkoutReducer {
                         else -> "L"
                     }
                 } else null
+                val nextSetType = when {
+                    state.isRecovery -> "recovery"
+                    last?.setType == "warmup" -> "normal"
+                    else -> last?.setType ?: "normal"
+                }
                 val newSet = ActiveSetItem(
-                    setType = if (last?.setType == "warmup") "normal" else (last?.setType ?: "normal"),
+                    setType = nextSetType,
                     weightLb = last?.weightLb,
                     reps = last?.reps,
                     durationSeconds = last?.durationSeconds,
@@ -473,7 +520,9 @@ object ActiveWorkoutReducer {
                 val item = buildExerciseItemFromTemplate(
                     template = command.template,
                     previousSets = command.previousSets,
-                    previousNote = command.previousNote
+                    previousNote = command.previousNote,
+                    forceRecoverySets = state.isRecovery,
+                    previousIsRecovery = command.previousIsRecovery
                 )
                 val nextExercises = state.exercises + item
                 ReducerOutcome(
@@ -492,7 +541,9 @@ object ActiveWorkoutReducer {
                 val replacement = buildExerciseItemFromTemplate(
                     template = command.newTemplate,
                     previousSets = command.previousSets,
-                    previousNote = command.previousNote
+                    previousNote = command.previousNote,
+                    forceRecoverySets = state.isRecovery,
+                    previousIsRecovery = command.previousIsRecovery
                 ).copy(supersetId = cur.supersetId)
                 val nextExercises = state.exercises.toMutableList()
                 nextExercises[command.exerciseIndex] = replacement
@@ -696,10 +747,59 @@ object ActiveWorkoutReducer {
         }
     }
 
+    /**
+     * Selects the best historical session baseline for [templateId]/[title].
+     * For normal workouts, skips Recovery/deload sessions so lighter weights don't overwrite
+     * working baselines (falling back to Recovery only if no normal history exists yet).
+     */
+    fun selectPreviousSessionForExercise(
+        historySets: List<WorkoutSetEntity>,
+        recoveryWorkoutIds: Set<String>,
+        templateId: String?,
+        title: String,
+        forRecoveryWorkout: Boolean = false
+    ): PreviousSessionSelection {
+        val matching = historySets.filter { s ->
+            (!templateId.isNullOrBlank() && s.exerciseTemplateId == templateId) ||
+                (s.exerciseTemplateId.isNullOrBlank() && s.exerciseTitle.equals(title, ignoreCase = true))
+        }
+        if (matching.isEmpty()) return PreviousSessionSelection()
+
+        val sessionsByWorkout = matching.groupBy { it.workoutId }
+        fun isRecoverySession(workoutId: String, wSets: List<WorkoutSetEntity>): Boolean {
+            if (workoutId in recoveryWorkoutIds) return true
+            val nonWarmup = wSets.filter { !it.setType.equals("warmup", ignoreCase = true) }
+            return (nonWarmup.isNotEmpty() && nonWarmup.all { it.setType.equals("recovery", ignoreCase = true) }) ||
+                (wSets.isNotEmpty() && wSets.all { it.setType.equals("recovery", ignoreCase = true) })
+        }
+
+        val sortedSessions = sessionsByWorkout.entries
+            .map { (wid, wSets) -> Triple(wid, wSets, wSets.maxOfOrNull { it.startEpochMs } ?: 0L) }
+            .sortedByDescending { it.third }
+
+        val chosen = if (forRecoveryWorkout) {
+            sortedSessions.first()
+        } else {
+            sortedSessions.firstOrNull { (wid, wSets, _) -> !isRecoverySession(wid, wSets) }
+                ?: sortedSessions.first()
+        }
+
+        val chosenSets = chosen.second.sortedBy { it.setIndex }
+        val chosenNote = chosenSets.firstNotNullOfOrNull { it.exerciseNotes?.takeIf { n -> n.isNotBlank() } }
+        val fromRecovery = isRecoverySession(chosen.first, chosen.second)
+        return PreviousSessionSelection(
+            sets = chosenSets,
+            note = chosenNote,
+            isFromRecoverySession = fromRecovery
+        )
+    }
+
     fun buildExerciseItemFromTemplate(
         template: ExerciseTemplateEntity,
         previousSets: List<WorkoutSetEntity>,
-        previousNote: String?
+        previousNote: String?,
+        forceRecoverySets: Boolean = false,
+        previousIsRecovery: Boolean = false
     ): ActiveExerciseItem {
         val basis = template.loadBasisEnum()
         val isUni = basis == LoadBasis.UNILATERAL_SINGLE_SIDE
@@ -707,9 +807,10 @@ object ActiveWorkoutReducer {
         val rawSets = if (prevSorted.isNotEmpty()) {
             prevSorted.map { ps ->
                 val wLb = ps.weightKg?.takeIf { it > 0.0 }?.let { roundHalfLb(it * TrainingConfig.LB_PER_KG) }
+                val prevWasRecovery = previousIsRecovery || ps.setType.equals("recovery", ignoreCase = true)
                 ActiveSetItem(
-                    setType = ps.setType.lowercase(),
-                    previousLabel = formatPreviousSetLabel(wLb, ps.reps, ps.durationSeconds, ps.side),
+                    setType = if (forceRecoverySets) "recovery" else ps.setType.lowercase(),
+                    previousLabel = formatPreviousSetLabel(wLb, ps.reps, ps.durationSeconds, ps.side, isRecovery = prevWasRecovery),
                     previousWeightLb = wLb,
                     previousReps = ps.reps,
                     weightLb = wLb,
@@ -722,7 +823,7 @@ object ActiveWorkoutReducer {
             val defaultCount = if (isUni) 2 else 3
             List(defaultCount) {
                 ActiveSetItem(
-                    setType = "normal",
+                    setType = if (forceRecoverySets) "recovery" else "normal",
                     reps = 10
                 )
             }
@@ -780,9 +881,15 @@ object ActiveWorkoutReducer {
                     val setVol = TrainingAnalyticsEngine.computeSetVolumeLb(entity, sortedBodyweights)
                     totalVol += setVol
                     perExerciseVol[exIdx] += setVol
-                    val updatedSessionVol = (sessionVolByKey[exKey] ?: 0.0) + setVol
-                    sessionVolByKey[exKey] = updatedSessionVol
-                    val sessionVolLong = updatedSessionVol.roundToLong()
+
+                    val isRecoverySet = state.isRecovery || s.setType.equals("recovery", ignoreCase = true)
+                    val sessionVolLong = if (!isRecoverySet) {
+                        val updatedSessionVol = (sessionVolByKey[exKey] ?: 0.0) + setVol
+                        sessionVolByKey[exKey] = updatedSessionVol
+                        updatedSessionVol.roundToLong()
+                    } else {
+                        (sessionVolByKey[exKey] ?: 0.0).roundToLong()
+                    }
 
                     val currentBaseline = runningBestByKey[exKey]
                     val prs = TrainingAnalyticsEngine.detectNewPrsForSet(
@@ -790,13 +897,18 @@ object ActiveWorkoutReducer {
                         previousPrs = currentBaseline,
                         currentSessionVolumeLb = sessionVolLong,
                         sortedBodyweights = sortedBodyweights,
-                        requirePriorBaseline = true
+                        requirePriorBaseline = true,
+                        isRecoveryWorkout = state.isRecovery
                     )
 
                     if (prs.isNotEmpty() && currentBaseline != null) {
                         val setWeightLb = (entity.weightKg ?: 0.0) * TrainingConfig.LB_PER_KG
                         val setVolLong = setVol.roundToLong()
-                        val setE1rmLb = TrainingAnalyticsEngine.computeSetE1rmLb(entity, sortedBodyweights)?.roundToInt()
+                        val setE1rmLb = TrainingAnalyticsEngine.computeSetE1rmLb(
+                            set = entity,
+                            sortedBodyweights = sortedBodyweights,
+                            isRecoveryWorkout = state.isRecovery
+                        )?.roundToInt()
                         val setReps = entity.reps ?: 0
 
                         var nextBaseline: ExercisePrSummary = currentBaseline
@@ -898,9 +1010,11 @@ object ActiveWorkoutReducer {
         weightLb: Double?,
         reps: Int?,
         durationSeconds: Int? = null,
-        side: String? = null
+        side: String? = null,
+        isRecovery: Boolean = false
     ): String? {
         val parts = buildString {
+            if (isRecovery) append("R ")
             if (!side.isNullOrBlank()) append("$side ")
             if (weightLb != null && weightLb > 0.0) {
                 val r = roundHalfLb(weightLb)

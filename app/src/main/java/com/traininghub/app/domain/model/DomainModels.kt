@@ -186,7 +186,8 @@ data class WorkoutLogRow(
     val topSetsSummary: String,
     val exercises: List<WorkoutExerciseDetail> = emptyList(),
     val exerciseOverlayBands: List<WorkoutExerciseTimelineBand> = emptyList(),
-    val source: String = "HEVY"
+    val source: String = "HEVY",
+    val isRecovery: Boolean = false
 )
 
 data class WorkoutExerciseDetail(
@@ -283,7 +284,8 @@ data class RoutineDraft(
     val folderNameHint: String? = null,
     val notes: String = "",
     val rationale: String = "",
-    val exercises: List<RoutineExerciseDraft> = emptyList()
+    val exercises: List<RoutineExerciseDraft> = emptyList(),
+    val isRecovery: Boolean = false
 )
 
 @Serializable
@@ -299,7 +301,7 @@ data class RoutineExerciseDraft(
 
 @Serializable
 data class RoutineSetDraft(
-    val type: String = "normal", // warmup, normal, failure, dropset
+    val type: String = "normal", // warmup, normal, failure, dropset, recovery
     val weightLb: Double? = null,
     val reps: Int? = null,
     val repRangeStart: Int? = null,
@@ -332,6 +334,11 @@ fun RoutineDraft.toHevyPayload(): HevyRoutinePayload {
                         // Keep clean precision so Hevy displays exact lb without floating jitter
                         round(lb * TrainingConfig.KG_PER_LB * 10000.0) / 10000.0
                     }
+                    val hevySetType = if (s.type.equals("recovery", ignoreCase = true)) {
+                        "normal"
+                    } else {
+                        s.type.lowercase()
+                    }
                     if (anySetHasRange) {
                         val start = s.repRangeStart ?: s.reps
                         val end = s.repRangeEnd ?: s.reps ?: start
@@ -339,7 +346,7 @@ fun RoutineDraft.toHevyPayload(): HevyRoutinePayload {
                             HevyRepRangeDto(start = minOf(start, end), end = maxOf(start, end))
                         } else null
                         HevyRoutineSetPayload(
-                            type = s.type.lowercase(),
+                            type = hevySetType,
                             weightKg = weightKg,
                             reps = null,
                             repRange = range,
@@ -348,7 +355,7 @@ fun RoutineDraft.toHevyPayload(): HevyRoutinePayload {
                     } else {
                         val fixedReps = s.reps ?: s.repRangeStart
                         HevyRoutineSetPayload(
-                            type = s.type.lowercase(),
+                            type = hevySetType,
                             weightKg = weightKg,
                             reps = fixedReps,
                             repRange = null,

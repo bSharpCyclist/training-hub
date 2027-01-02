@@ -124,6 +124,16 @@ class VoiceCommandParserTest {
         assertEquals("failure", failure.setType)
         assertEquals(185.0, failure.weightLb!!, 0.01)
         assertEquals(5, failure.reps)
+
+        val recovery = VoiceCommandParser.parse("recovery set 135 for 10", state) as VoiceIntent.LogSet
+        assertEquals("recovery", recovery.setType)
+        assertEquals(135.0, recovery.weightLb!!, 0.01)
+        assertEquals(10, recovery.reps)
+
+        val deload = VoiceCommandParser.parse("deload 115 for 8", state) as VoiceIntent.LogSet
+        assertEquals("recovery", deload.setType)
+        assertEquals(115.0, deload.weightLb!!, 0.01)
+        assertEquals(8, deload.reps)
     }
 
     @Test

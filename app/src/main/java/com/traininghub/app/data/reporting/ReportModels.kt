@@ -145,7 +145,8 @@ data class ReportingSetRow(
     val loadBasis: String,
     val volumeLb: Double,
     val e1rmLb: Double?,
-    val exerciseNotes: String?
+    val exerciseNotes: String?,
+    val isRecovery: Boolean = false
 )
 
 data class ReportingWorkoutRow(
@@ -168,7 +169,8 @@ data class ReportingWorkoutRow(
     val z5Pct: Int?,
     val recoveryFloorBpm: Int?,
     val postPeakDrop1mBpm: Int?,
-    val source: String
+    val source: String,
+    val isRecovery: Boolean = false
 )
 
 data class ReportingRideRow(

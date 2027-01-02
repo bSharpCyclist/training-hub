@@ -70,6 +70,7 @@ class ActiveWorkoutController(
     private var prBaselineByTemplateId: Map<String, ExercisePrSummary> = emptyMap()
     private var sortedBodyweights: List<BodyMeasurementEntity> = emptyList()
     private var cachedHistorySets: List<WorkoutSetEntity> = emptyList()
+    private var cachedRecoveryWorkoutIds: Set<String> = emptySet()
 
     private var elapsedJob: Job? = null
     private var restTimerJob: Job? = null
@@ -91,11 +92,12 @@ class ActiveWorkoutController(
                 val sorted = exSets.sortedBy { it.setIndex }
                 val first = sorted.first()
                 val tpl = first.exerciseTemplateId?.let { templates[it] }
-                val (prevSets, prevNote) = findPreviousSessionForExercise(
+                val prevSelection = findPreviousSessionForExercise(
                     templateId = first.exerciseTemplateId,
-                    title = first.exerciseTitle
+                    title = first.exerciseTitle,
+                    forRecoveryWorkout = inProgress.isRecovery
                 )
-                val prevByIdx = prevSets.sortedBy { it.setIndex }
+                val prevByIdx = prevSelection.sets.sortedBy { it.setIndex }
                 ActiveExerciseItem(
                     exerciseTemplateId = first.exerciseTemplateId.orEmpty(),
                     title = first.exerciseTitle,
@@ -105,14 +107,22 @@ class ActiveWorkoutController(
                     bodyweightFactor = first.bodyweightFactor,
                     restSeconds = tpl?.defaultRestSeconds ?: 90,
                     routineNotes = tpl?.notes.orEmpty(),
-                    previousSessionNote = prevNote,
+                    previousSessionNote = prevSelection.note,
                     sessionNote = first.exerciseNotes.orEmpty(),
                     sets = sorted.mapIndexed { idx, s ->
                         val prev = prevByIdx.getOrNull(idx)
                         val prevW = prev?.weightKg?.takeIf { it > 0.0 }?.let { ActiveWorkoutReducer.roundHalfLb(it * TrainingConfig.LB_PER_KG) }
+                        val prevIsRecovery = prevSelection.isFromRecoverySession ||
+                            prev?.setType.equals("recovery", ignoreCase = true)
                         ActiveSetItem(
                             setType = s.setType,
-                            previousLabel = ActiveWorkoutReducer.formatPreviousSetLabel(prevW, prev?.reps, prev?.durationSeconds, prev?.side),
+                            previousLabel = ActiveWorkoutReducer.formatPreviousSetLabel(
+                                prevW,
+                                prev?.reps,
+                                prev?.durationSeconds,
+                                prev?.side,
+                                isRecovery = prevIsRecovery
+                            ),
                             previousWeightLb = prevW,
                             previousReps = prev?.reps,
                             weightLb = s.weightKg?.takeIf { it > 0.0 }?.let { ActiveWorkoutReducer.roundHalfLb(it * TrainingConfig.LB_PER_KG) },
@@ -138,7 +148,8 @@ class ActiveWorkoutController(
                 startedAtMs = inProgress.startEpochMs,
                 elapsedSec = ((now - inProgress.startEpochMs) / 1_000L).toInt().coerceAtLeast(0),
                 exercises = exercises,
-                hrAutoLinked = hrRecorder.recordingState.value.isRecording
+                hrAutoLinked = hrRecorder.recordingState.value.isRecording,
+                isRecovery = inProgress.isRecovery
             )
             _state.value = ActiveWorkoutReducer.recomputeMetricsAndPrs(
                 initial,
@@ -154,6 +165,7 @@ class ActiveWorkoutController(
         return withContext(Dispatchers.IO) {
             val workoutId = "local_wk_${UUID.randomUUID()}"
             val startMs = System.currentTimeMillis()
+            val isRecoveryRoutine = routine.isRecovery
             val templates = dao.getAllExerciseTemplates().associateBy { it.id }
             refreshAnalyticsContext(excludeWorkoutId = workoutId)
 
@@ -165,11 +177,12 @@ class ActiveWorkoutController(
                 val tpl = templates[exDto.exerciseTemplateId]
                 val basis = tpl?.loadBasisEnum() ?: LoadBasis.TOTAL_LOAD
                 val isUni = basis == LoadBasis.UNILATERAL_SINGLE_SIDE
-                val (prevSets, prevNote) = findPreviousSessionForExercise(
+                val prevSelection = findPreviousSessionForExercise(
                     templateId = exDto.exerciseTemplateId,
-                    title = exDto.title
+                    title = exDto.title,
+                    forRecoveryWorkout = isRecoveryRoutine
                 )
-                val prevByIdx = prevSets.sortedBy { it.setIndex }
+                val prevByIdx = prevSelection.sets.sortedBy { it.setIndex }
 
                 val rawSets = exDto.sets.mapIndexed { idx, rSet ->
                     val prev = prevByIdx.getOrNull(idx)
@@ -178,9 +191,17 @@ class ActiveWorkoutController(
                     val targetRange = rSet.repRange?.let { rr ->
                         if (rr.start != rr.end) "${rr.start}–${rr.end}" else "${rr.start}"
                     }
+                    val prevIsRecovery = prevSelection.isFromRecoverySession ||
+                        prev?.setType.equals("recovery", ignoreCase = true)
                     ActiveSetItem(
-                        setType = rSet.type.lowercase(),
-                        previousLabel = ActiveWorkoutReducer.formatPreviousSetLabel(prevW, prev?.reps, prev?.durationSeconds, prev?.side),
+                        setType = if (isRecoveryRoutine) "recovery" else rSet.type.lowercase(),
+                        previousLabel = ActiveWorkoutReducer.formatPreviousSetLabel(
+                            prevW,
+                            prev?.reps,
+                            prev?.durationSeconds,
+                            prev?.side,
+                            isRecovery = prevIsRecovery
+                        ),
                         previousWeightLb = prevW,
                         previousReps = prev?.reps,
                         targetLabel = targetRange,
@@ -191,7 +212,7 @@ class ActiveWorkoutController(
                         isCompleted = false
                     )
                 }.ifEmpty {
-                    listOf(ActiveSetItem())
+                    listOf(ActiveSetItem(setType = if (isRecoveryRoutine) "recovery" else "normal"))
                 }
                 val sets = ActiveWorkoutReducer.assignUnilateralSides(rawSets, isUni)
 
@@ -211,7 +232,7 @@ class ActiveWorkoutController(
                     supersetId = exDto.supersetId,
                     restSeconds = exDto.restSeconds ?: tpl?.defaultRestSeconds ?: 90,
                     routineNotes = layer1Notes,
-                    previousSessionNote = prevNote,
+                    previousSessionNote = prevSelection.note,
                     sessionNote = "",
                     sets = sets
                 )
@@ -232,7 +253,8 @@ class ActiveWorkoutController(
                 elapsedSec = 0,
                 exercises = activeExercises,
                 focusedExerciseIndex = 0,
-                hrAutoLinked = autoHr
+                hrAutoLinked = autoHr,
+                isRecovery = isRecoveryRoutine
             )
             _state.value = initial
             checkpointToRoomNow(initial)
@@ -242,7 +264,7 @@ class ActiveWorkoutController(
         }
     }
 
-    suspend fun startBlankWorkout(title: String = "Quick Workout"): Boolean {
+    suspend fun startBlankWorkout(title: String = "Quick Workout", isRecovery: Boolean = false): Boolean {
         if (_state.value.isActive) return false
         return withContext(Dispatchers.IO) {
             val workoutId = "local_wk_${UUID.randomUUID()}"
@@ -261,7 +283,8 @@ class ActiveWorkoutController(
                 startedAtMs = startMs,
                 elapsedSec = 0,
                 exercises = emptyList(),
-                hrAutoLinked = autoHr
+                hrAutoLinked = autoHr,
+                isRecovery = isRecovery
             )
             _state.value = initial
             checkpointToRoomNow(initial)
@@ -331,7 +354,8 @@ class ActiveWorkoutController(
                 startedAtMs = startMs,
                 originalEndAtMs = endMs,
                 elapsedSec = ((endMs - startMs) / 1_000L).toInt().coerceAtLeast(0),
-                exercises = exercises
+                exercises = exercises,
+                isRecovery = existing?.isRecovery == true
             )
             _state.value = ActiveWorkoutReducer.recomputeMetricsAndPrs(
                 editState,
@@ -398,12 +422,17 @@ class ActiveWorkoutController(
 
     fun addExerciseByTemplate(template: ExerciseTemplateEntity) {
         scope.launch(Dispatchers.IO) {
-            val (prevSets, prevNote) = findPreviousSessionForExercise(template.id, template.title)
+            val prevSelection = findPreviousSessionForExercise(
+                templateId = template.id,
+                title = template.title,
+                forRecoveryWorkout = _state.value.isRecovery
+            )
             dispatch(
                 WorkoutCommand.AddExercise(
                     template = template,
-                    previousSets = prevSets,
-                    previousNote = prevNote
+                    previousSets = prevSelection.sets,
+                    previousNote = prevSelection.note,
+                    previousIsRecovery = prevSelection.isFromRecoverySession
                 )
             )
         }
@@ -411,13 +440,18 @@ class ActiveWorkoutController(
 
     fun swapExerciseByTemplate(exerciseIndex: Int, template: ExerciseTemplateEntity) {
         scope.launch(Dispatchers.IO) {
-            val (prevSets, prevNote) = findPreviousSessionForExercise(template.id, template.title)
+            val prevSelection = findPreviousSessionForExercise(
+                templateId = template.id,
+                title = template.title,
+                forRecoveryWorkout = _state.value.isRecovery
+            )
             dispatch(
                 WorkoutCommand.SwapExercise(
                     exerciseIndex = exerciseIndex,
                     newTemplate = template,
-                    previousSets = prevSets,
-                    previousNote = prevNote
+                    previousSets = prevSelection.sets,
+                    previousNote = prevSelection.note,
+                    previousIsRecovery = prevSelection.isFromRecoverySession
                 )
             )
         }
@@ -500,7 +534,8 @@ class ActiveWorkoutController(
                 updatedAtIso = Instant.now().toString(),
                 source = existingWorkout?.source ?: ExerciseSource.LOCAL,
                 routineId = cur.routineId,
-                isInProgress = false
+                isInProgress = false,
+                isRecovery = cur.isRecovery
             )
 
             val finalStateForExport = cur.copy(title = cleanTitle, workoutNotes = cleanNotes.orEmpty())
@@ -543,6 +578,7 @@ class ActiveWorkoutController(
                         title = origRoutine.title,
                         folderId = origRoutine.folderId,
                         notes = origRoutine.notes.orEmpty(),
+                        isRecovery = cur.isRecovery,
                         exercises = exercisesWithCompletedSets.map { ex ->
                             RoutineExerciseDraft(
                                 exerciseTemplateId = ex.exerciseTemplateId,
@@ -573,7 +609,8 @@ class ActiveWorkoutController(
                 sortedBodyweights = sortedBodyweights,
                 liftHr = emptyList(),
                 hrSessions = hrSessions,
-                maxHrBpm = credentials.userMaxHrBpm
+                maxHrBpm = credentials.userMaxHrBpm,
+                workouts = listOf(workoutEntity)
             )
             val workoutRow = logRows.first()
             val summary = CompletedWorkoutSummary(
@@ -631,33 +668,37 @@ class ActiveWorkoutController(
     }
 
     private suspend fun refreshAnalyticsContext(excludeWorkoutId: String) {
+        val workouts = dao.getAllWorkouts()
+        val recoveryIds = workouts.asSequence()
+            .filter { it.isRecovery && it.id != excludeWorkoutId }
+            .map { it.id }
+            .toSet()
         val allSets = dao.getAllSets().filter { it.isCompleted && it.workoutId != excludeWorkoutId }
         val templates = dao.getAllExerciseTemplates()
         val bw = dao.getAllBodyMeasurements()
         val hcDaily = dao.getAllHealthConnectDaily()
         sortedBodyweights = TrainingAnalyticsEngine.mergeBodyweights(bw, hcDaily)
         cachedHistorySets = allSets
+        cachedRecoveryWorkoutIds = recoveryIds
         prBaselineByTemplateId = TrainingAnalyticsEngine.computeAllExercisePrSummaries(
             templates = templates,
             allSets = allSets,
-            sortedBodyweights = sortedBodyweights
+            sortedBodyweights = sortedBodyweights,
+            recoveryWorkoutIds = recoveryIds
         )
     }
 
     private fun findPreviousSessionForExercise(
         templateId: String?,
-        title: String
-    ): Pair<List<WorkoutSetEntity>, String?> {
-        val matching = cachedHistorySets.filter { s ->
-            (!templateId.isNullOrBlank() && s.exerciseTemplateId == templateId) ||
-                (s.exerciseTemplateId.isNullOrBlank() && s.exerciseTitle.equals(title, ignoreCase = true))
-        }
-        if (matching.isEmpty()) return emptyList<WorkoutSetEntity>() to null
-        val latestWorkoutId = matching.maxByOrNull { it.startEpochMs }?.workoutId ?: return emptyList<WorkoutSetEntity>() to null
-        val latestSets = matching.filter { it.workoutId == latestWorkoutId }.sortedBy { it.setIndex }
-        val latestNote = latestSets.firstNotNullOfOrNull { it.exerciseNotes?.takeIf { n -> n.isNotBlank() } }
-        return latestSets to latestNote
-    }
+        title: String,
+        forRecoveryWorkout: Boolean = false
+    ): PreviousSessionSelection = ActiveWorkoutReducer.selectPreviousSessionForExercise(
+        historySets = cachedHistorySets,
+        recoveryWorkoutIds = cachedRecoveryWorkoutIds,
+        templateId = templateId,
+        title = title,
+        forRecoveryWorkout = forRecoveryWorkout
+    )
 
     private fun startElapsedTicker() {
         elapsedJob?.cancel()
@@ -724,7 +765,8 @@ class ActiveWorkoutController(
             updatedAtIso = endIso,
             source = ExerciseSource.LOCAL,
             routineId = snapshot.routineId,
-            isInProgress = true
+            isInProgress = true,
+            isRecovery = snapshot.isRecovery
         )
         val setEntities = snapshot.exercises.flatMapIndexed { exIdx, ex ->
             ex.sets.mapIndexed { sIdx, s ->

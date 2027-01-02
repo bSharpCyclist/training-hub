@@ -89,7 +89,8 @@ class RoutineRepository(
                 notes = draft.notes.trim().ifBlank { null },
                 updatedAtIso = Instant.now().toString(),
                 exercisesJson = json.encodeToString(exerciseDtos),
-                source = ExerciseSource.LOCAL
+                source = ExerciseSource.LOCAL,
+                isRecovery = draft.isRecovery
             )
             dao.upsertRoutine(entity)
             entity

@@ -326,21 +326,33 @@ class TrainingSyncRepository(
                 page++
             }
             if (workoutsToSave.isNotEmpty()) {
-                // Preserve any custom per-exercise volume rules the user explicitly applied to past sets
-                val existingSetsById = dao.getSetsForWorkouts(workoutsToSave.map { it.id })
-                    .associateBy { it.id }
-                val mergedSets = setsToSave.map { incoming ->
-                    val prev = existingSetsById[incoming.id]
-                    if (prev != null && prev.loadBasis != com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key) {
-                        incoming.copy(
-                            loadBasis = prev.loadBasis,
-                            bodyweightFactor = prev.bodyweightFactor
-                        )
+                // Preserve any local Recovery workout flags and custom per-exercise volume rules / recovery set flags
+                val existingWorkoutsById = dao.getAllWorkouts().associateBy { it.id }
+                val mergedWorkouts = workoutsToSave.map { incoming ->
+                    val prev = existingWorkoutsById[incoming.id]
+                    if (prev != null && prev.isRecovery) {
+                        incoming.copy(isRecovery = true)
                     } else {
                         incoming
                     }
                 }
-                dao.replaceWorkoutsAndSets(workoutsToSave, mergedSets)
+                val existingSetsById = dao.getSetsForWorkouts(workoutsToSave.map { it.id })
+                    .associateBy { it.id }
+                val mergedSets = setsToSave.map { incoming ->
+                    val prev = existingSetsById[incoming.id] ?: return@map incoming
+                    var updated = incoming
+                    if (prev.loadBasis != com.traininghub.app.domain.model.LoadBasis.LEGACY_HEVY.key) {
+                        updated = updated.copy(
+                            loadBasis = prev.loadBasis,
+                            bodyweightFactor = prev.bodyweightFactor
+                        )
+                    }
+                    if (prev.setType.equals("recovery", ignoreCase = true)) {
+                        updated = updated.copy(setType = "recovery")
+                    }
+                    updated
+                }
+                dao.replaceWorkoutsAndSets(mergedWorkouts, mergedSets)
                 importedWorkoutSets = mergedSets
             }
         }

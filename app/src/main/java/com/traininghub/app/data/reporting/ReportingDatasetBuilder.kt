@@ -58,6 +58,10 @@ object ReportingDatasetBuilder {
             .filter { it.isInProgress }
             .map { it.id }
             .toSet()
+        val recoveryWorkoutIds = workouts.asSequence()
+            .filter { it.isRecovery }
+            .map { it.id }
+            .toSet()
 
         val completedSets = sets.filter { it.isCompleted && it.workoutId !in inProgressWorkoutIds }
         val sortedBodyweights = TrainingAnalyticsEngine.mergeBodyweights(bodyweights, hcDaily)
@@ -78,7 +82,8 @@ object ReportingDatasetBuilder {
             localRides = localRides,
             exerciseTemplates = templates,
             nowEpochMs = nowEpochMs,
-            zoneId = zoneId
+            zoneId = zoneId,
+            workouts = workouts
         )
 
         val exerciseRows = templates.map { t ->
@@ -104,7 +109,14 @@ object ReportingDatasetBuilder {
             val dow = dayOfWeekShort[localDate.dayOfWeek] ?: localDate.dayOfWeek.name.take(3)
             val weightLb = s.weightKg?.let { it * TrainingConfig.LB_PER_KG }
             val volumeLb = TrainingAnalyticsEngine.computeSetVolumeLb(s, sortedBodyweights, zoneId)
-            val e1rmLb = TrainingAnalyticsEngine.computeSetE1rmLb(s, sortedBodyweights, zoneId)
+            val isRecoveryWorkout = s.workoutId in recoveryWorkoutIds
+            val isRecoverySet = isRecoveryWorkout || s.setType.equals("recovery", ignoreCase = true)
+            val e1rmLb = TrainingAnalyticsEngine.computeSetE1rmLb(
+                set = s,
+                sortedBodyweights = sortedBodyweights,
+                zoneId = zoneId,
+                isRecoveryWorkout = isRecoveryWorkout
+            )
 
             ReportingSetRow(
                 workoutId = s.workoutId,
@@ -129,7 +141,8 @@ object ReportingDatasetBuilder {
                 loadBasis = s.loadBasis,
                 volumeLb = volumeLb,
                 e1rmLb = e1rmLb,
-                exerciseNotes = s.exerciseNotes
+                exerciseNotes = s.exerciseNotes,
+                isRecovery = isRecoverySet
             )
         }
 
@@ -159,7 +172,8 @@ object ReportingDatasetBuilder {
                 z5Pct = zoneMap[5]?.percent,
                 recoveryFloorBpm = w.hrDetail?.recoveryFloorBpm,
                 postPeakDrop1mBpm = w.hrDetail?.postPeakDrop1MinBpm,
-                source = w.source
+                source = w.source,
+                isRecovery = w.isRecovery
             )
         }
 

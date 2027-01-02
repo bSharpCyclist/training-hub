@@ -37,13 +37,14 @@ class DatabaseMigrationTest {
             .map { it.name }
 
     @Test
-    fun `migrations form a contiguous chain from v1 to v7`() {
+    fun `migrations form a contiguous chain from v1 to v8`() {
         val m12 = TrainingHubDatabase.MIGRATION_1_2
         val m23 = TrainingHubDatabase.MIGRATION_2_3
         val m34 = TrainingHubDatabase.MIGRATION_3_4
         val m45 = TrainingHubDatabase.MIGRATION_4_5
         val m56 = TrainingHubDatabase.MIGRATION_5_6
         val m67 = TrainingHubDatabase.MIGRATION_6_7
+        val m78 = TrainingHubDatabase.MIGRATION_7_8
         assertEquals(1, m12.startVersion)
         assertEquals(2, m12.endVersion)
         assertEquals(m12.endVersion, m23.startVersion)
@@ -56,6 +57,8 @@ class DatabaseMigrationTest {
         assertEquals(6, m56.endVersion)
         assertEquals(m56.endVersion, m67.startVersion)
         assertEquals(7, m67.endVersion)
+        assertEquals(m67.endVersion, m78.startVersion)
+        assertEquals(8, m78.endVersion)
     }
 
     @Test
@@ -361,5 +364,31 @@ class DatabaseMigrationTest {
             "CREATE INDEX IF NOT EXISTS `index_saved_reports_updatedAtMs` ON `saved_reports` (`updatedAtMs`)",
             executedSql[2].trim()
         )
+    }
+
+    @Test
+    fun `MIGRATION_7_8 losslessly adds isRecovery column with default 0 to workouts and routines`() {
+        val migration = TrainingHubDatabase.MIGRATION_7_8
+        val executedSql = recordMigrationSql(migration)
+
+        assertEquals("Expected 2 ALTER TABLE ADD COLUMN statements", 2, executedSql.size)
+
+        val joinedUpper = executedSql.joinToString("\n").uppercase()
+        assertFalse("Migration must never DROP tables", joinedUpper.contains("DROP TABLE"))
+        assertFalse("Migration must never DELETE rows", joinedUpper.contains("DELETE FROM"))
+        assertFalse("Migration must never TRUNCATE data", joinedUpper.contains("TRUNCATE"))
+
+        assertEquals(
+            listOf(
+                "ALTER TABLE `workouts` ADD COLUMN `isRecovery` INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE `routines` ADD COLUMN `isRecovery` INTEGER NOT NULL DEFAULT 0"
+            ),
+            executedSql.map { it.trim() }
+        )
+
+        val workoutFields = declaredNonStaticFieldNames(com.traininghub.app.data.local.WorkoutEntity::class.java)
+        val routineFields = declaredNonStaticFieldNames(com.traininghub.app.data.local.RoutineEntity::class.java)
+        assertTrue("WorkoutEntity must declare isRecovery", "isRecovery" in workoutFields)
+        assertTrue("RoutineEntity must declare isRecovery", "isRecovery" in routineFields)
     }
 }

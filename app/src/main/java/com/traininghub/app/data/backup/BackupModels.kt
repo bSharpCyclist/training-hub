@@ -31,7 +31,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 const val CURRENT_BACKUP_FORMAT_VERSION = 1
-const val CURRENT_DB_SCHEMA_VERSION = 7
+const val CURRENT_DB_SCHEMA_VERSION = 8
 const val MIN_BACKUP_PASSPHRASE_LENGTH = 6
 
 enum class RestoreMode {
@@ -143,7 +143,8 @@ data class BackupWorkout(
     val updatedAtIso: String? = null,
     val source: String = "HEVY",
     val routineId: String? = null,
-    val isInProgress: Boolean = false
+    val isInProgress: Boolean = false,
+    val isRecovery: Boolean = false
 )
 
 @Serializable
@@ -218,7 +219,8 @@ data class BackupRoutine(
     val notes: String? = null,
     val updatedAtIso: String? = null,
     val exercisesJson: String,
-    val source: String = "HEVY"
+    val source: String = "HEVY",
+    val isRecovery: Boolean = false
 )
 
 @Serializable
@@ -477,12 +479,12 @@ data class BackupRestoreResult(
 
 fun WorkoutEntity.toBackup() = BackupWorkout(
     id, title, description, startTimeIso, endTimeIso, startEpochMs, endEpochMs, updatedAtIso,
-    source, routineId, isInProgress
+    source, routineId, isInProgress, isRecovery
 )
 
 fun BackupWorkout.toEntity() = WorkoutEntity(
     id, title, description, startTimeIso, endTimeIso, startEpochMs, endEpochMs, updatedAtIso,
-    source, routineId, isInProgress = false
+    source, routineId, isInProgress = false, isRecovery = isRecovery
 )
 
 fun WorkoutSetEntity.toBackup() = BackupWorkoutSet(
@@ -517,8 +519,8 @@ fun BackupBodyMeasurement.toEntity() = BodyMeasurementEntity(date, weightKg, wei
 fun RoutineFolderEntity.toBackup() = BackupRoutineFolder(id, indexOrder, title, source)
 fun BackupRoutineFolder.toEntity() = RoutineFolderEntity(id, indexOrder, title, source)
 
-fun RoutineEntity.toBackup() = BackupRoutine(id, title, folderId, notes, updatedAtIso, exercisesJson, source)
-fun BackupRoutine.toEntity() = RoutineEntity(id, title, folderId, notes, updatedAtIso, exercisesJson, source)
+fun RoutineEntity.toBackup() = BackupRoutine(id, title, folderId, notes, updatedAtIso, exercisesJson, source, isRecovery)
+fun BackupRoutine.toEntity() = RoutineEntity(id, title, folderId, notes, updatedAtIso, exercisesJson, source, isRecovery)
 
 fun StravaRideEntity.toBackup() = BackupStravaRide(
     rideId, name, gearId, startLocalIso, startEpochMs, movingTimeSec, distanceMeters,

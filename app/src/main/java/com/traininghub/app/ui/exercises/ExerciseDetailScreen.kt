@@ -72,6 +72,7 @@ import com.traininghub.app.ui.components.Formatters
 import com.traininghub.app.ui.components.InteractiveLineChart
 import com.traininghub.app.ui.components.LineChartPoint
 import com.traininghub.app.ui.components.LineChartSeries
+import com.traininghub.app.ui.components.RecoveryBadge
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.theme.ChartPalette
 import kotlin.math.roundToInt
@@ -647,11 +648,20 @@ private fun ExerciseHistoryCard(session: ExerciseHistorySession) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = session.workoutTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = session.workoutTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (session.isRecovery) {
+                            RecoveryBadge()
+                        }
+                    }
                     Text(
                         text = Formatters.dayWithDow(session.startEpochMs),
                         style = MaterialTheme.typography.bodySmall,
@@ -667,11 +677,17 @@ private fun ExerciseHistoryCard(session: ExerciseHistorySession) {
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    session.bestE1rmLb?.let { e1 ->
+                    if (session.bestE1rmLb != null) {
                         Text(
-                            text = "e1RM $e1 lb",
+                            text = "e1RM ${session.bestE1rmLb} lb",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (session.isRecovery) {
+                        Text(
+                            text = "Excluded from e1RM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChartPalette.SeriesTeal
                         )
                     }
                 }
@@ -688,10 +704,12 @@ private fun ExerciseHistoryCard(session: ExerciseHistorySession) {
             HorizontalDivider()
 
             session.sets.forEachIndexed { idx, s ->
+                val isRecSet = s.setType.equals("recovery", true)
                 val tag = when {
                     s.setType.equals("warmup", true) -> "W"
                     s.setType.equals("dropset", true) -> "D"
                     s.setType.equals("failure", true) -> "F"
+                    isRecSet -> "R"
                     else -> "${idx + 1}"
                 }
                 val sideStr = s.side?.let { " [$it]" }.orEmpty()
@@ -709,7 +727,8 @@ private fun ExerciseHistoryCard(session: ExerciseHistorySession) {
                 ) {
                     Text(
                         text = "$tag$sideStr  $setStr",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isRecSet) ChartPalette.SeriesTeal else MaterialTheme.colorScheme.onSurface
                     )
                     if (s.volumeLb > 0L) {
                         Text(

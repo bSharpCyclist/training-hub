@@ -74,6 +74,7 @@ import com.traininghub.app.data.repository.AiCoachPromptMode
 import com.traininghub.app.data.repository.StarterRoutinesCatalog
 import com.traininghub.app.domain.model.RoutineDraft
 import com.traininghub.app.domain.model.toExerciseDrafts
+import com.traininghub.app.ui.components.RecoveryBadge
 import com.traininghub.app.ui.components.SourceBadge
 import com.traininghub.app.ui.components.TrainingHubTopBar
 import com.traininghub.app.ui.theme.ChartPalette
@@ -421,7 +422,8 @@ fun RoutinesScreen(
                                             folderId = routine.folderId,
                                             folderNameHint = folderTitle,
                                             notes = routine.notes.orEmpty(),
-                                            exercises = exercises.toExerciseDrafts()
+                                            exercises = exercises.toExerciseDrafts(),
+                                            isRecovery = routine.isRecovery
                                         )
                                     )
                                 },
@@ -811,6 +813,9 @@ private fun RoutineCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (routine.isRecovery) {
+                        RecoveryBadge()
+                    }
                     SourceBadge(source = routine.source)
                 }
                 Spacer(Modifier.height(4.dp))

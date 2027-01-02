@@ -58,7 +58,7 @@ class BackupRestoreTest {
     fun `backup schema covers all 18 Room entities with 1-to-1 field parity`() {
         assertEquals(
             "CURRENT_DB_SCHEMA_VERSION must match latest Room migration",
-            TrainingHubDatabase.MIGRATION_6_7.endVersion,
+            TrainingHubDatabase.MIGRATION_7_8.endVersion,
             CURRENT_DB_SCHEMA_VERSION
         )
 
@@ -514,5 +514,97 @@ class BackupRestoreTest {
         assertEquals(1, toInsert.size)
         assertEquals("Tablet follow-up", toInsert.single().text)
         assertEquals(0L, toInsert.single().id) // Room will assign a fresh non-colliding ID
+    }
+
+    @Test
+    fun `recovery workout, setType, and routine round-trip and legacy v7 backup defaults isRecovery false`() {
+        val recoveryWorkout = WorkoutEntity(
+            id = "wk_rec",
+            title = "Deload Full Body",
+            description = "Easy technique day",
+            startTimeIso = "2026-12-28T09:00:00Z",
+            endTimeIso = "2026-12-28T09:45:00Z",
+            startEpochMs = 1_766_912_400_000L,
+            endEpochMs = 1_766_915_100_000L,
+            updatedAtIso = "2026-12-28T09:45:00Z",
+            source = "LOCAL",
+            isRecovery = true
+        )
+        val recoverySet = WorkoutSetEntity(
+            id = "wk_rec_0_0",
+            workoutId = "wk_rec",
+            workoutTitle = "Deload Full Body",
+            startTimeIso = "2026-12-28T09:00:00Z",
+            endTimeIso = "2026-12-28T09:45:00Z",
+            startEpochMs = 1_766_912_400_000L,
+            endEpochMs = 1_766_915_100_000L,
+            exerciseIndex = 0,
+            exerciseTitle = "Squat (Barbell)",
+            exerciseTemplateId = "tpl_squat",
+            exerciseType = "weight_reps",
+            exerciseNotes = null,
+            setIndex = 0,
+            setType = "recovery",
+            weightKg = 61.23,
+            reps = 8,
+            rpe = 5.0,
+            durationSeconds = null,
+            distanceMeters = null
+        )
+        val recoveryRoutine = RoutineEntity(
+            id = "rt_rec",
+            title = "Deload A",
+            folderId = null,
+            notes = "Keep RPE <= 6",
+            updatedAtIso = "2026-12-28T08:00:00Z",
+            exercisesJson = "[]",
+            source = "LOCAL",
+            isRecovery = true
+        )
+
+        val envelope = BackupEnvelope(
+            formatVersion = CURRENT_BACKUP_FORMAT_VERSION,
+            dbSchemaVersion = CURRENT_DB_SCHEMA_VERSION,
+            appVersionName = "1.0.18",
+            deviceLabel = "Unit Test",
+            database = BackupDatabaseSnapshot(
+                workouts = listOf(recoveryWorkout.toBackup()),
+                workoutSets = listOf(recoverySet.toBackup()),
+                routines = listOf(recoveryRoutine.toBackup())
+            )
+        )
+        val bytes = BackupCodec.encodeGzipBytes(envelope)
+        val decoded = BackupCodec.readEnvelope(ByteArrayInputStream(bytes))
+        assertTrue(decoded.database.workouts.single().toEntity().isRecovery)
+        assertEquals("recovery", decoded.database.workoutSets.single().toEntity().setType)
+        assertTrue(decoded.database.routines.single().toEntity().isRecovery)
+
+        // Legacy v7 JSON missing isRecovery must decode cleanly with isRecovery = false
+        val legacyV7Json = """
+            {
+              "formatVersion": 1,
+              "dbSchemaVersion": 7,
+              "appVersionName": "1.0.17",
+              "deviceLabel": "Old Phone",
+              "database": {
+                "workouts": [{
+                  "id": "w_old",
+                  "title": "Old Workout",
+                  "startTimeIso": "2026-12-01T09:00:00Z",
+                  "endTimeIso": "2026-12-01T10:00:00Z",
+                  "startEpochMs": 1764579600000,
+                  "endEpochMs": 1764583200000
+                }],
+                "routines": [{
+                  "id": "r_old",
+                  "title": "Old Routine",
+                  "exercisesJson": "[]"
+                }]
+              }
+            }
+        """.trimIndent()
+        val legacyDecoded = BackupCodec.readEnvelope(ByteArrayInputStream(legacyV7Json.toByteArray(StandardCharsets.UTF_8)))
+        assertFalse(legacyDecoded.database.workouts.single().toEntity().isRecovery)
+        assertFalse(legacyDecoded.database.routines.single().toEntity().isRecovery)
     }
 }

@@ -49,6 +49,7 @@ import com.traininghub.app.ui.dashboard.WorkoutLogCard
 private enum class WorkoutHistoryFilter(val label: String) {
     ALL("All"),
     WITH_HR("With HR"),
+    RECOVERY("Recovery"),
     LOCAL("Local"),
     IMPORTED("Imported")
 }
@@ -71,9 +72,13 @@ fun AllWorkoutsHistoryScreen(
     val filtered = remember(workouts, searchQuery, filter) {
         val q = searchQuery.trim().lowercase()
         workouts.filter { w ->
+            val hasRecovery = w.isRecovery || w.exercises.any { ex ->
+                ex.sets.any { it.setType.equals("recovery", ignoreCase = true) }
+            }
             val matchesFilter = when (filter) {
                 WorkoutHistoryFilter.ALL -> true
                 WorkoutHistoryFilter.WITH_HR -> w.hrSource != HrDataSource.NONE || w.avgHr != null
+                WorkoutHistoryFilter.RECOVERY -> hasRecovery
                 WorkoutHistoryFilter.LOCAL -> w.source.equals("LOCAL", ignoreCase = true)
                 WorkoutHistoryFilter.IMPORTED -> !w.source.equals("LOCAL", ignoreCase = true)
             }
@@ -83,7 +88,8 @@ fun AllWorkoutsHistoryScreen(
             w.title.lowercase().contains(q) ||
                 dateText.contains(q) ||
                 w.startIso.lowercase().contains(q) ||
-                w.exercises.any { it.title.lowercase().contains(q) }
+                w.exercises.any { it.title.lowercase().contains(q) } ||
+                (hasRecovery && ("recovery".contains(q) || "deload".contains(q)))
         }
     }
 

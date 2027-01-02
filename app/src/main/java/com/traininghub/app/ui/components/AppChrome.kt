@@ -139,3 +139,24 @@ fun SourceBadge(
         )
     }
 }
+
+@Composable
+fun RecoveryBadge(
+    label: String = "Recovery",
+    modifier: Modifier = Modifier
+) {
+    val tint = ChartPalette.SeriesTeal
+    Surface(
+        color = tint.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(6.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+        )
+    }
+}

@@ -65,6 +65,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -346,6 +347,52 @@ fun ActiveWorkoutScreen(
                 }
             }
 
+            // Recovery / Deload mode bar (live or editing completed workout)
+            Surface(
+                color = if (state.isRecovery) {
+                    ChartPalette.SeriesTeal.copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = state.isRecovery,
+                        onClick = { onDispatch(WorkoutCommand.SetWorkoutRecovery(!state.isRecovery)) },
+                        label = {
+                            Text(
+                                text = "Recovery Workout",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ChartPalette.SeriesTeal.copy(alpha = 0.22f),
+                            selectedLabelColor = ChartPalette.SeriesTeal
+                        )
+                    )
+                    Text(
+                        text = if (state.isRecovery) {
+                            "Excluded from e1RM & PRs · counts in volume"
+                        } else {
+                            "Marks all sets Recovery (R)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.isRecovery) ChartPalette.SeriesTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             // Sticky Rest Timer bar
             AnimatedVisibility(visible = state.restTimer.isRunning) {
                 RestTimerBanner(
@@ -596,7 +643,7 @@ fun ActiveWorkoutScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "${Formatters.mmss(state.elapsedSec)} · ${state.completedWorkingSets} working sets · ${Formatters.commaLong(state.totalVolumeLb)} lb${if (state.totalPrCount > 0) " · ${state.totalPrCount} PRs 🏆" else ""}",
+                        text = "${Formatters.mmss(state.elapsedSec)} · ${state.completedWorkingSets} ${if (state.isRecovery) "recovery sets" else "working sets"} · ${Formatters.commaLong(state.totalVolumeLb)} lb${if (state.totalPrCount > 0) " · ${state.totalPrCount} PRs 🏆" else ""}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
@@ -615,6 +662,29 @@ fun ActiveWorkoutScreen(
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onDispatch(WorkoutCommand.SetWorkoutRecovery(!state.isRecovery)) }
+                    ) {
+                        Checkbox(
+                            checked = state.isRecovery,
+                            onCheckedChange = { onDispatch(WorkoutCommand.SetWorkoutRecovery(it)) }
+                        )
+                        Column {
+                            Text(
+                                text = "Recovery / Deload workout",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Counts in volume; excluded from e1RM & PRs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     if (!state.isEditingCompleted && !state.routineId.isNullOrBlank()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1505,12 +1575,14 @@ private fun ActiveSetRow(
         "warmup" -> "W"
         "dropset" -> "D"
         "failure" -> "F"
+        "recovery" -> "R"
         else -> (workingSetNumber ?: 1).toString()
     }
     val badgeColor = when (set.setType) {
         "warmup" -> ChartPalette.SeriesOrange
         "dropset" -> ChartPalette.SeriesBlue
         "failure" -> ChartPalette.SeriesRose
+        "recovery" -> ChartPalette.SeriesTeal
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -1560,7 +1632,11 @@ private fun ActiveSetRow(
                     Box(contentAlignment = Alignment.Center) {
                         val sideTag = set.side?.takeIf { it.isNotBlank() }.orEmpty()
                         Text(
-                            text = if (sideTag.isNotEmpty()) "$badgeLabel$sideTag" else badgeLabel,
+                            text = when {
+                                badgeLabel == "R" && sideTag.isNotEmpty() -> "R·$sideTag"
+                                sideTag.isNotEmpty() -> "$badgeLabel$sideTag"
+                                else -> badgeLabel
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = badgeColor
@@ -1574,6 +1650,7 @@ private fun ActiveSetRow(
                     listOf(
                         Triple("warmup", "W", "Warm-up Set"),
                         Triple("normal", (workingSetNumber ?: 1).toString(), "Working Set"),
+                        Triple("recovery", "R", "Recovery Set"),
                         Triple("dropset", "D", "Drop Set"),
                         Triple("failure", "F", "Failure Set")
                     ).forEach { (key, code, label) ->

@@ -17,7 +17,8 @@ data class WorkoutEntity(
     val updatedAtIso: String?,
     @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY", // "HEVY" or "LOCAL"
     val routineId: String? = null,
-    @ColumnInfo(defaultValue = "0") val isInProgress: Boolean = false
+    @ColumnInfo(defaultValue = "0") val isInProgress: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val isRecovery: Boolean = false
 )
 
 @Entity(
@@ -38,7 +39,7 @@ data class WorkoutSetEntity(
     val exerciseType: String?, // weight_reps, bodyweight_weighted, bodyweight_assisted, reps_only, etc.
     val exerciseNotes: String?,
     val setIndex: Int,
-    val setType: String, // normal, warmup, failure, dropset
+    val setType: String, // normal, warmup, failure, dropset, recovery
     val weightKg: Double?,
     val reps: Int?,
     val rpe: Double?,
@@ -95,7 +96,8 @@ data class RoutineEntity(
     val notes: String?,
     val updatedAtIso: String?,
     val exercisesJson: String, // JSON array of cached HevyRoutineExerciseDto
-    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY"
+    @ColumnInfo(defaultValue = "'HEVY'") val source: String = "HEVY",
+    @ColumnInfo(defaultValue = "0") val isRecovery: Boolean = false
 )
 
 @Entity(tableName = "strava_rides")

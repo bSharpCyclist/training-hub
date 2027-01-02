@@ -596,4 +596,82 @@ class NaturalLanguageReportsTest {
         assertTrue(session.closed)
         assertFalse(outcome.replyText.isBlank())
     }
+
+    @Test
+    fun `reporting schema, prompt, and dataset builder expose is_recovery and null e1rm with preserved volume`() {
+        val ddl = com.traininghub.app.data.reporting.ReportingSchemaSql.CREATE_STATEMENTS.joinToString("\n")
+        val rptSetsDdl = com.traininghub.app.data.reporting.ReportingSchemaSql.CREATE_STATEMENTS
+            .first { it.contains("rpt_sets") }
+        val rptWorkoutsDdl = com.traininghub.app.data.reporting.ReportingSchemaSql.CREATE_STATEMENTS
+            .first { it.contains("rpt_workouts") }
+        assertTrue("rpt_sets must include is_recovery", rptSetsDdl.contains("is_recovery INTEGER NOT NULL"))
+        assertTrue("rpt_workouts must include is_recovery", rptWorkoutsDdl.contains("is_recovery INTEGER NOT NULL"))
+        assertTrue(ddl.contains("rpt_sets"))
+
+        val promptSection = com.traininghub.app.data.reporting.ReportSchemaPrompt.buildPromptSection("2026-12-28")
+        assertTrue("Prompt must document is_recovery", promptSection.contains("is_recovery"))
+        assertTrue("Prompt must document 'recovery' set type", promptSection.contains("'recovery'"))
+
+        val zone = ZoneId.of("UTC")
+        val dayMs = LocalDate.of(2026, 12, 28).atStartOfDay(zone).toInstant().toEpochMilli() + 3600_000L
+        val workouts = listOf(
+            WorkoutEntity(
+                id = "w_rec",
+                title = "Deload Session",
+                description = null,
+                startTimeIso = "2026-12-28T01:00:00Z",
+                endTimeIso = "2026-12-28T01:40:00Z",
+                startEpochMs = dayMs,
+                endEpochMs = dayMs + 2400_000L,
+                updatedAtIso = null,
+                source = "LOCAL",
+                isRecovery = true
+            )
+        )
+        val sets = listOf(
+            WorkoutSetEntity(
+                id = "s_rec",
+                workoutId = "w_rec",
+                workoutTitle = "Deload Session",
+                startTimeIso = "2026-12-28T01:00:00Z",
+                endTimeIso = "2026-12-28T01:40:00Z",
+                startEpochMs = dayMs,
+                endEpochMs = dayMs + 2400_000L,
+                exerciseIndex = 0,
+                exerciseTitle = "Bench Press (Barbell)",
+                exerciseTemplateId = "t_bench",
+                exerciseType = "weight_reps",
+                exerciseNotes = null,
+                setIndex = 0,
+                setType = "recovery",
+                weightKg = 135.0 * TrainingConfig.KG_PER_LB,
+                reps = 8,
+                rpe = 5.0,
+                durationSeconds = null,
+                distanceMeters = null,
+                loadBasis = "TOTAL_LOAD"
+            )
+        )
+        val snapshot = ReportingDatasetBuilder.buildSnapshot(
+            workouts = workouts,
+            sets = sets,
+            templates = emptyList(),
+            bodyweights = emptyList(),
+            rides = emptyList(),
+            streams = emptyList(),
+            liftHr = emptyList(),
+            hrSessions = emptyList(),
+            hcDaily = emptyList(),
+            hcExercises = emptyList(),
+            localRides = emptyList(),
+            zoneId = zone,
+            nowEpochMs = dayMs + 10_000_000L
+        )
+        assertTrue(snapshot.workouts.single().isRecovery)
+        val recSet = snapshot.sets.single()
+        assertTrue(recSet.isRecovery)
+        assertEquals("recovery", recSet.setType)
+        assertTrue("Recovery set volume must be preserved", recSet.volumeLb > 0.0)
+        assertNull("Recovery set e1rmLb must be null", recSet.e1rmLb)
+    }
 }
